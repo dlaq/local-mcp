@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run only: build installers and upload Actions artifacts without creating or modifying GitHub Release"
+        description: "Dry run only: build Ubuntu packages and upload Actions artifacts without creating or modifying GitHub Release"
         type: boolean
         default: true
       tag:
@@ -31,312 +31,9 @@ env:
   RELEASE_FORCE_PINNED_BINS: "1"
 
 jobs:
-  publish-npm:
+  build-ubuntu:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: https://registry.npmjs.org
-      - name: Prepare CLI package
-        id: cli
-        run: echo "dir=$(node scripts/pack-npm.js)" >> "$GITHUB_OUTPUT"
-      - name: Verify package
-        working-directory: ${{ steps.cli.outputs.dir }}
-        run: npm pack --dry-run
-      - name: Publish CLI
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-        working-directory: ${{ steps.cli.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN secret is not configured; skipping npm publish."
-            exit 0
-          fi
-          PKG_NAME="$(node -p "require('./package.json').name")"
-          PKG_VER="$(node -p "require('./package.json').version")"
-          if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${PKG_VER} is already published on npm; skipping publish."
-            exit 0
-          fi
-          npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-  build-windows:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build Windows x64 + Hot-Patch & Publish Release
-    runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Syntax check and run tests
-        run: |
-          npm run check
-          npm test
-
-      - name: Build Windows NSIS Setup, Portable ZIP, and Hot-Patch Bundle
-        run: npm run desktop:release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify Windows and Hot-Patch release artifacts
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
-          $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
-          $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
-          $patchZip = Join-Path "dist-release" "patch-LocalMCP-$ver-app-patch.zip"
-          $patchManifest = Join-Path "dist-release" "patch-manifest.json"
-
-          foreach ($p in @($setupPath, $zipPath)) {
-            if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
-            $size = (Get-Item $p).Length
-            if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
-            Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
-          }
-          if (-not (Test-Path $patchZip) -or -not (Test-Path $patchManifest)) {
-            throw "Missing hot-patch artifacts: $patchZip or $patchManifest"
-          }
-
-          $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
-          $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
-          & $cfBin --version
-          if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
-          if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
-            throw "Bundled Everything.exe missing or invalid"
-          }
-
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
-          try {
-            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
-            $required = @(
-              "LocalMCP.exe",
-              "portable.flag",
-              "resources/bin/cloudflared.exe",
-              "resources/bin/Everything.exe",
-              "resources/bin/everything-LICENSE.txt",
-              "resources/app/desktop/migration.cjs",
-              "resources/app/desktop/hot-updater.cjs",
-              "resources/app/src/server.js"
-            )
-            foreach ($suffix in $required) {
-              if (-not ($entries | Where-Object { $_.EndsWith("/$suffix") })) {
-                throw "Portable ZIP missing required entry: $suffix"
-              }
-            }
-            foreach ($forbidden in @("GUIDE.md", ".env")) {
-              if ($entries | Where-Object { $_.EndsWith("/$forbidden") }) {
-                throw "Portable ZIP contains forbidden private file: $forbidden"
-              }
-            }
-          } finally {
-            $zip.Dispose()
-          }
-
-          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
-          Copy-Item $setupPath -Destination "release-out/"
-          Copy-Item $zipPath -Destination "release-out/"
-          Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64.msi"
-          Copy-Item $zipPath -Destination "release-out/LocalMCP-win-x64-portable.zip"
-          Copy-Item $patchZip -Destination "release-out/"
-          Copy-Item $patchManifest -Destination "release-out/"
-          $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
-          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS.txt" -Encoding UTF8
-          Get-Content "release-out/SHA256SUMS.txt"
-
-      - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: release-out/*
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Publish Windows & Hot-Patch to GitHub Release immediately
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_EVENT_NAME -eq "push") {
-            $tagName = $env:GITHUB_REF_NAME
-          } elseif ($env:INPUT_TAG) {
-            $tagName = $env:INPUT_TAG
-          } else {
-            $tagName = "v$pkgVer"
-          }
-
-          node scripts/format-release-notes.mjs --tag $tagName --sums "release-out/SHA256SUMS.txt" --out "release-notes.md"
-
-          $files = Get-ChildItem "release-out/*" -File | ForEach-Object { $_.FullName }
-          gh release view $tagName *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tagName $files --clobber
-            gh release edit $tagName --title "LocalMCP $tagName" --notes-file "release-notes.md"
-          } else {
-            gh release create $tagName $files --title "LocalMCP $tagName" --notes-file "release-notes.md"
-          }
-          node scripts/prune-old-releases.mjs --apply --active-version $pkgVer
-
-  build-macos:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build macOS arm64 (DMG) & Attach to Release
-    runs-on: macos-latest
-    continue-on-error: true
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Syntax check and run tests
-        run: |
-          npm run check
-          npm test
-
-      - name: Build macOS arm64 DMG
-        run: npm run desktop:release-mac
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify macOS release artifact and bundled binaries
-        shell: bash
-        run: |
-          set -euo pipefail
-          ARCH="$(uname -m)"
-          echo "Runner arch: $ARCH"
-          test "$ARCH" = "arm64"
-          VER="$(node -p "require('./package.json').version")"
-          DMG_PATH="dist-release/LocalMCP-${VER}-mac-arm64.dmg"
-          ZIP_PATH="dist-release/LocalMCP-${VER}-mac-arm64.zip"
-          for ART in "$DMG_PATH" "$ZIP_PATH"; do
-            test -f "$ART"
-            SIZE="$(stat -f%z "$ART")"
-            if [ "$SIZE" -lt 41943040 ]; then
-              echo "macOS artifact unexpectedly small ($ART): $SIZE bytes" >&2
-              exit 1
-            fi
-            echo "OK: $ART ($SIZE bytes)"
-          done
-
-          APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
-          test -n "$APP_DIR"
-          test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
-          test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
-          BIN_DIR="$APP_DIR/Contents/Resources/bin"
-          for bin in cloudflared; do
-            test -x "$BIN_DIR/$bin"
-            INFO="$(file "$BIN_DIR/$bin")"
-            echo "$INFO"
-            echo "$INFO" | grep -qi "arm64"
-            "$BIN_DIR/$bin" --version
-          done
-
-          for forbidden in GUIDE.md .env; do
-            if [ -e "$APP_DIR/Contents/Resources/app/$forbidden" ]; then
-              echo "Forbidden private file packaged in macOS app: $forbidden" >&2
-              exit 1
-            fi
-          done
-
-          mkdir -p release-out
-          cp "$DMG_PATH" "$ZIP_PATH" release-out/
-          cp "$DMG_PATH" "release-out/LocalMCP-mac-arm64.dmg"
-          (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
-          cat release-out/SHA256SUMS-mac.txt
-
-      - name: Upload macOS release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: release-out/*
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Attach macOS DMG to GitHub Release
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          PKG_VER="$(node -p "require('./package.json').version")"
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            TAG_NAME="${GITHUB_REF_NAME}"
-          elif [ -n "${INPUT_TAG}" ]; then
-            TAG_NAME="${INPUT_TAG}"
-          else
-            TAG_NAME="v${PKG_VER}"
-          fi
-
-          for i in $(seq 1 36); do
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              if gh release download "$TAG_NAME" -p "SHA256SUMS.txt" -D release-out --clobber >/dev/null 2>&1; then
-                awk '
-                  FNR == NR {
-                    if (NF >= 2) mac[$2] = $0
-                    next
-                  }
-                  {
-                    if (NF >= 2 && !($2 in mac)) print $0
-                  }
-                  END {
-                    for (k in mac) print mac[k]
-                  }
-                ' release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt | sort -k2 > release-out/SHA256SUMS.merged.txt
-                mv release-out/SHA256SUMS.merged.txt release-out/SHA256SUMS.txt
-              else
-                cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
-              fi
-              gh release upload "$TAG_NAME" release-out/* --clobber
-              exit 0
-            fi
-            sleep 10
-          done
-          cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
-          gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
-
-  build-linux:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build Ubuntu 24.04 x64 (.deb + AppImage) & Attach to Release
+    name: Build Ubuntu 24.04 x64 (.deb + AppImage + Hot-Patch) & Publish Release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -361,12 +58,14 @@ jobs:
           npm run check
           npm test
 
-      - name: Build Ubuntu 24.04 .deb & AppImage
-        run: npm run desktop:release-linux
+      - name: Build Ubuntu 24.04 .deb, .AppImage & Hot-Patch bundle
+        run: |
+          npm run desktop:release-linux
+          node scripts/build-hot-patch.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Linux release artifacts, ELF binaries & privacy whitelist
+      - name: Verify Ubuntu release artifacts, ELF binaries & privacy whitelist
         shell: bash
         run: |
           set -euo pipefail
@@ -376,15 +75,20 @@ jobs:
           VER="$(node -p "require('./package.json').version")"
           DEB_PATH="dist-release/LocalMCP-${VER}-linux-amd64.deb"
           APPIMAGE_PATH="dist-release/LocalMCP-${VER}-linux-x64.AppImage"
+          PATCH_ZIP="dist-release/patch-LocalMCP-${VER}-app-patch.zip"
+          PATCH_MANIFEST="dist-release/patch-manifest.json"
+
           for ART in "$DEB_PATH" "$APPIMAGE_PATH"; do
             test -f "$ART"
             SIZE="$(stat -c%s "$ART")"
             if [ "$SIZE" -lt 41943040 ]; then
-              echo "Linux artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              echo "Ubuntu artifact unexpectedly small ($ART): $SIZE bytes" >&2
               exit 1
             fi
             echo "OK: $ART ($SIZE bytes)"
           done
+          test -f "$PATCH_ZIP"
+          test -f "$PATCH_MANIFEST"
 
           UNPACKED_DIR="dist-release/linux-unpacked"
           test -d "$UNPACKED_DIR"
@@ -405,7 +109,7 @@ jobs:
 
           for forbidden in GUIDE.md .env; do
             if [ -e "$UNPACKED_DIR/resources/app/$forbidden" ]; then
-              echo "Forbidden private file packaged in Linux app: $forbidden" >&2
+              echo "Forbidden private file packaged in Ubuntu app: $forbidden" >&2
               exit 1
             fi
           done
@@ -416,21 +120,21 @@ jobs:
           dpkg-deb --contents "$DEB_PATH" | grep -q "resources/apparmor/local-mcp"
 
           mkdir -p release-out
-          cp "$DEB_PATH" "$APPIMAGE_PATH" release-out/
+          cp "$DEB_PATH" "$APPIMAGE_PATH" "$PATCH_ZIP" "$PATCH_MANIFEST" release-out/
           cp "$DEB_PATH" "release-out/LocalMCP-linux-amd64.deb"
           cp "$APPIMAGE_PATH" "release-out/LocalMCP-linux-x64.AppImage"
-          (cd release-out && sha256sum LocalMCP-* > SHA256SUMS-linux.txt)
-          cat release-out/SHA256SUMS-linux.txt
+          (cd release-out && sha256sum LocalMCP-* patch-* > SHA256SUMS.txt)
+          cat release-out/SHA256SUMS.txt
 
-      - name: Upload Linux release artifacts
+      - name: Upload Ubuntu release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: release-linux
+          name: release-ubuntu
           path: release-out/*
           retention-days: 14
           if-no-files-found: error
 
-      - name: Attach Linux packages to GitHub Release
+      - name: Publish Ubuntu Release to GitHub
         if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -447,36 +151,19 @@ jobs:
             TAG_NAME="v${PKG_VER}"
           fi
 
-          for i in $(seq 1 36); do
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              if gh release download "$TAG_NAME" -p "SHA256SUMS.txt" -D release-out --clobber >/dev/null 2>&1; then
-                awk '
-                  FNR == NR {
-                    if (NF >= 2) lin[$2] = $0
-                    next
-                  }
-                  {
-                    if (NF >= 2 && !($2 in lin)) print $0
-                  }
-                  END {
-                    for (k in lin) print lin[k]
-                  }
-                ' release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt | sort -k2 > release-out/SHA256SUMS.merged.txt
-                mv release-out/SHA256SUMS.merged.txt release-out/SHA256SUMS.txt
-              else
-                cp release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt
-              fi
-              gh release upload "$TAG_NAME" release-out/* --clobber
-              exit 0
-            fi
-            sleep 10
-          done
-          cp release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt
-          gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
+          node scripts/format-release-notes.mjs --tag "$TAG_NAME" --sums "release-out/SHA256SUMS.txt" --out "release-notes.md"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" release-out/* --clobber
+            gh release edit "$TAG_NAME" --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md"
+          else
+            gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md"
+          fi
+          node scripts/prune-old-releases.mjs --apply --active-version "$PKG_VER"
 
   sync-latest-aliases:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}
-    name: Sync Unversioned Latest-Download Aliases
+    name: Sync Unversioned Ubuntu Latest-Download Aliases
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -485,7 +172,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Backfill unversioned alias assets to GitHub Release
+      - name: Backfill unversioned Ubuntu alias assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -496,20 +183,12 @@ jobs:
           TAG_NAME="${INPUT_TAG:-v${PKG_VER}}"
           VER="${TAG_NAME#v}"
           mkdir -p alias-tmp
-          UPLOAD_FILES=()
-          for pair in \
-            "LocalMCP-${VER}-win-x64.msi:LocalMCP-win-x64.msi" \
-            "LocalMCP-${VER}-win-x64-portable.zip:LocalMCP-win-x64-portable.zip" \
-            "LocalMCP-${VER}-mac-arm64.dmg:LocalMCP-mac-arm64.dmg" \
-            "LocalMCP-${VER}-linux-amd64.deb:LocalMCP-linux-amd64.deb" \
-            "LocalMCP-${VER}-linux-x64.AppImage:LocalMCP-linux-x64.AppImage"; do
-            SRC="${pair%%:*}"
-            DST="${pair##*:}"
-            if gh release download "$TAG_NAME" -D alias-tmp -p "$SRC" 2>/dev/null; then
-              mv "alias-tmp/${SRC}" "alias-tmp/${DST}"
-              UPLOAD_FILES+=("alias-tmp/${DST}")
-            fi
-          done
-          if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
-            gh release upload "$TAG_NAME" "${UPLOAD_FILES[@]}" --clobber
-          fi
+          gh release download "$TAG_NAME" -D alias-tmp \
+            -p "LocalMCP-${VER}-linux-amd64.deb" \
+            -p "LocalMCP-${VER}-linux-x64.AppImage"
+          mv "alias-tmp/LocalMCP-${VER}-linux-amd64.deb" "alias-tmp/LocalMCP-linux-amd64.deb"
+          mv "alias-tmp/LocalMCP-${VER}-linux-x64.AppImage" "alias-tmp/LocalMCP-linux-x64.AppImage"
+          gh release upload "$TAG_NAME" \
+            "alias-tmp/LocalMCP-linux-amd64.deb" \
+            "alias-tmp/LocalMCP-linux-x64.AppImage" \
+            --clobber

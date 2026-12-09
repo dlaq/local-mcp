@@ -27,10 +27,6 @@
   "downloads": {
     "patch": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/patch-LocalMCP-0.1.0-beta-app-patch.zip",
     "patchManifest": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/patch-manifest.json",
-    "winSetup": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-win-x64.msi",
-    "winPortable": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-win-x64-portable.zip",
-    "macZip": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-mac-arm64.zip",
-    "macDmg": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-mac-arm64.dmg",
     "linuxDeb": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-linux-amd64.deb",
     "linuxAppImage": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-linux-x64.AppImage"
   }

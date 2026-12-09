@@ -1367,8 +1367,8 @@ test("multi-language copy, localized release notes, and release-asset readiness 
     },
     checksumLines: ["abc123  LocalMCP-98.1.0-win-x64.msi"],
   });
-  assert.ok(mdBody.indexOf("win-x64.msi") < mdBody.indexOf("mac-arm64.dmg"));
-  assert.ok(mdBody.indexOf("mac-arm64.dmg") < mdBody.indexOf("win-x64-portable.zip"));
+  assert.ok(mdBody.indexOf("linux-amd64.deb") !== -1);
+  assert.ok(mdBody.indexOf("linux-amd64.deb") < mdBody.indexOf("linux-x64.AppImage"));
 
   const ghSrv = createHttpServer((req, res) => {
     if (req.url === "/gh-latest") {
@@ -2274,6 +2274,8 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
             patch: srvOrigin + "/patch-LocalMCP-99.2.0-app-patch.zip",
             winSetup: srvOrigin + "/LocalMCP-99.2.0-win-x64.msi",
             macZip: srvOrigin + "/LocalMCP-99.2.0-mac-arm64.zip",
+            linuxDeb: srvOrigin + "/LocalMCP-99.2.0-linux-amd64.deb",
+            linuxAppImage: srvOrigin + "/LocalMCP-99.2.0-linux-x64.AppImage",
           },
         })
       );
@@ -2299,6 +2301,8 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
             patch: srvOrigin + "/patch-LocalMCP-99.3.0-app-patch.zip",
             winSetup: srvOrigin + "/LocalMCP-99.3.0-win-x64.msi",
             macZip: srvOrigin + "/LocalMCP-99.3.0-mac-arm64.zip",
+            linuxDeb: srvOrigin + "/LocalMCP-99.3.0-linux-amd64.deb",
+            linuxAppImage: srvOrigin + "/LocalMCP-99.3.0-linux-x64.AppImage",
           },
         })
       );
@@ -2311,7 +2315,12 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
       return;
     }
 
-    if (req.url === "/LocalMCP-99.3.0-win-x64.msi" || req.url === "/LocalMCP-99.3.0-mac-arm64.zip") {
+    if (
+      req.url === "/LocalMCP-99.3.0-win-x64.msi" ||
+      req.url === "/LocalMCP-99.3.0-mac-arm64.zip" ||
+      req.url === "/LocalMCP-99.3.0-linux-amd64.deb" ||
+      req.url === "/LocalMCP-99.3.0-linux-x64.AppImage"
+    ) {
       res.writeHead(200, { "content-length": "155189248" });
       res.end();
       return;

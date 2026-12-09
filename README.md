@@ -48,25 +48,15 @@
 
 | Platform | Type | Direct Download (Always Latest) |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent MSI Installer | [LocalMCP-win-x64.msi](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| Ubuntu 24.04 / Debian x64 | DEB Package (AppArmor + Tray Ready) | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
+| Ubuntu 24.04 / Debian x64 | DEB Package (AppArmor + Tray Ready, Recommended) | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
 | Linux x64 | Portable AppImage | [LocalMCP-linux-x64.AppImage](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) |
 
-> On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**, or use the one-line installer below (automatically clears quarantine attributes).
->
 > Checksums (`SHA256SUMS.txt`) and all assets are available on [GitHub Releases](https://github.com/dlaq/local-mcp/releases/latest).
 
-#### One-Line Quick Install (Resumable Download + SHA-256 Verification + Silent Install)
-
-```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.ps1 | iex
-```
+#### One-Line Quick Install (Resumable Download + SHA-256 Verification + Auto Install)
 
 ```bash
-# macOS (Apple Silicon) & Ubuntu 24.04 / Linux (x64)
+# Ubuntu 24.04 / Linux (x64)
 curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
 ```
 

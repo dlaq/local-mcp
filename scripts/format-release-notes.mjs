@@ -19,15 +19,9 @@ export function buildReleaseNotesMarkdown({
   const ver = tag.replace(/^v/i, "");
   const dlBase = `${cleanRepo}/releases/download/${tag}`;
 
-  const winMsiName = `LocalMCP-${ver}-win-x64.msi`;
-  const macDmgName = `LocalMCP-${ver}-mac-arm64.dmg`;
-  const winZipName = `LocalMCP-${ver}-win-x64-portable.zip`;
   const linuxDebName = `LocalMCP-${ver}-linux-amd64.deb`;
   const linuxAppImageName = `LocalMCP-${ver}-linux-x64.AppImage`;
 
-  const winMsiUrl = `${dlBase}/${winMsiName}`;
-  const macDmgUrl = `${dlBase}/${macDmgName}`;
-  const winZipUrl = `${dlBase}/${winZipName}`;
   const linuxDebUrl = `${dlBase}/${linuxDebName}`;
   const linuxAppImageUrl = `${dlBase}/${linuxAppImageName}`;
 
@@ -48,20 +42,12 @@ export function buildReleaseNotesMarkdown({
   // Top: Direct downloads + 1-line install (always visible, outside language <details>)
   lines.push("| 平台 / Platform | 下载 / Download | 说明 / Notes |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Win 10/11 (x64) 推荐 |`);
-  lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon · 未签名若提示已损坏，用下方一行命令或 DMG 内安装助手 |`);
-  lines.push(`| **Ubuntu / Debian (x64)** | [**${linuxDebName}**](${linuxDebUrl}) | Ubuntu 24.04+ 推荐（含 AppArmor 配置与系统托盘依赖） |`);
+  lines.push(`| **Ubuntu 24.04 / Debian (x64)** | [**${linuxDebName}**](${linuxDebUrl}) | Ubuntu 24.04+ 推荐（含 AppArmor 配置与系统托盘依赖） |`);
   lines.push(`| **Linux AppImage (x64)** | [**${linuxAppImageName}**](${linuxAppImageUrl}) | 通用便携版（赋予执行权限即运行） |`);
-  lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | 绿色解压版 |`);
   lines.push("");
-  lines.push("**macOS / Ubuntu Linux 一行安装（自动 SHA-256 校验与静默安装）**");
+  lines.push("**Ubuntu 24.04 一行安装（自动 SHA-256 校验与安装）**");
   lines.push("```bash");
   lines.push(`curl -fsSL ${rawBase}/main/scripts/install.sh | bash`);
-  lines.push("```");
-  lines.push("");
-  lines.push("**Windows 一行安装 (PowerShell)**");
-  lines.push("```powershell");
-  lines.push(`irm ${rawBase}/main/scripts/install.ps1 | iex`);
   lines.push("```");
   lines.push("");
 

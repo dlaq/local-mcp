@@ -48,25 +48,15 @@
 
 | OS | 種類 | 直接ダウンロード（常に最新版） |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（MSI サイレント更新対応） | [LocalMCP-win-x64.msi](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
-| Ubuntu 24.04 / Debian x64 | DEB パッケージ（AppArmor・トレイ対応） | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
+| Ubuntu 24.04 / Debian x64 | DEB パッケージ（AppArmor・トレイ対応・推奨） | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
 | Linux x64 | ポータブル AppImage | [LocalMCP-linux-x64.AppImage](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) |
 
-> macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択するか、下のワンライン導入コマンドをご利用ください（隔離属性を自動解除します）。
->
 > 過去バージョンおよび `SHA256SUMS.txt` は [GitHub Releases](https://github.com/dlaq/local-mcp/releases/latest) をご確認ください。
 
-#### ワンライン高速インストール（レジューム対応・SHA-256 検証・自動サイレント導入）
-
-```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.ps1 | iex
-```
+#### ワンライン高速インストール（レジューム対応・SHA-256 検証・自動導入）
 
 ```bash
-# macOS (Apple Silicon) / Ubuntu 24.04 Linux (x64)
+# Ubuntu 24.04 / Linux (x64)
 curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
 ```
 
