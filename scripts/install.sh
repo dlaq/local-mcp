@@ -4,6 +4,14 @@ set -euo pipefail
 REPO="${LOCALMCP_REPO:-dlaq/local-mcp}"
 OS_NAME="$(uname -s)"
 ARCH_RAW="$(uname -m)"
+TMP_DIR=""
+
+cleanup_tmp_dir() {
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup_tmp_dir EXIT
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -62,7 +70,7 @@ install_macos() {
   fi
 
   echo "[LocalMCP] Resolving latest release version..."
-  local tag ver zip_name base_url zip_url tmp_dir zip_path sums_path extract_dir src_app app_basename target_app
+  local tag ver zip_name base_url zip_url zip_path sums_path extract_dir src_app app_basename target_app
   tag="$(resolve_latest_tag)"
   if [ -z "$tag" ]; then
     echo "[LocalMCP] Failed to resolve latest release tag." >&2
@@ -73,16 +81,15 @@ install_macos() {
   base_url="https://github.com/${REPO}/releases/download/${tag}"
   zip_url="${base_url}/${zip_name}"
 
-  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-install.XXXXXX")"
-  trap 'rm -rf "$tmp_dir"' EXIT
-  zip_path="${tmp_dir}/${zip_name}"
-  sums_path="${tmp_dir}/SHA256SUMS.txt"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-install.XXXXXX")"
+  zip_path="${TMP_DIR}/${zip_name}"
+  sums_path="${TMP_DIR}/SHA256SUMS.txt"
 
   echo "[LocalMCP] Downloading ${zip_name} (${tag})..."
   curl -fSL -C - --retry 5 --retry-delay 2 --connect-timeout 15 -o "$zip_path" "$zip_url"
   verify_asset_sha256 "$zip_path" "$zip_name" "$base_url" "SHA256SUMS-mac.txt" "$sums_path"
 
-  extract_dir="${tmp_dir}/extract"
+  extract_dir="${TMP_DIR}/extract"
   mkdir -p "$extract_dir"
   echo "[LocalMCP] Extracting app bundle..."
   /usr/bin/ditto -x -k "$zip_path" "$extract_dir"
@@ -151,7 +158,7 @@ install_linux() {
   fi
 
   echo "[LocalMCP] Resolving latest release version..."
-  local tag ver base_url tmp_dir sums_path
+  local tag ver base_url sums_path
   tag="$(resolve_latest_tag)"
   if [ -z "$tag" ]; then
     echo "[LocalMCP] Failed to resolve latest release tag." >&2
@@ -160,16 +167,17 @@ install_linux() {
   ver="${tag#v}"
   base_url="https://github.com/${REPO}/releases/download/${tag}"
 
-  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-install.XXXXXX")"
-  trap 'rm -rf "$tmp_dir"' EXIT
-  sums_path="${tmp_dir}/SHA256SUMS.txt"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/localmcp-install.XXXXXX")"
+  chmod 0755 "$TMP_DIR"
+  sums_path="${TMP_DIR}/SHA256SUMS.txt"
 
   if [ "$mode" = "deb" ]; then
     local deb_name="LocalMCP-${ver}-linux-amd64.deb"
-    local deb_path="${tmp_dir}/${deb_name}"
+    local deb_path="${TMP_DIR}/${deb_name}"
     echo "[LocalMCP] Downloading ${deb_name} (${tag})..."
     curl -fSL -C - --retry 5 --retry-delay 2 --connect-timeout 15 -o "$deb_path" "${base_url}/${deb_name}"
     verify_asset_sha256 "$deb_path" "$deb_name" "$base_url" "SHA256SUMS-linux.txt" "$sums_path"
+    chmod 0644 "$deb_path"
 
     pkill -x local-mcp >/dev/null 2>&1 || true
     sleep 1
@@ -184,13 +192,13 @@ install_linux() {
     fi
     echo "[LocalMCP] Installed successfully (v${ver}). Launch via application menu or: /opt/LocalMCP/local-mcp"
     if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-      nohup /opt/LocalMCP/local-mcp >/dev/null 2>&1 &
+      nohup /opt/LocalMCP/local-mcp </dev/null >/dev/null 2>&1 &
     fi
     return
   fi
 
   local appimage_name="LocalMCP-${ver}-linux-x64.AppImage"
-  local appimage_dl="${tmp_dir}/${appimage_name}"
+  local appimage_dl="${TMP_DIR}/${appimage_name}"
   local install_dir="${HOME}/.local/bin"
   local target_appimage="${install_dir}/LocalMCP.AppImage"
 
@@ -216,7 +224,7 @@ EOF
 
   echo "[LocalMCP] Installed AppImage to ${target_appimage} (v${ver})."
   if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    nohup "$target_appimage" >/dev/null 2>&1 &
+    nohup "$target_appimage" </dev/null >/dev/null 2>&1 &
   fi
 }
 
