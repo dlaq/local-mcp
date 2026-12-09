@@ -114,10 +114,13 @@ jobs:
             fi
           done
 
-          dpkg-deb --info "$DEB_PATH" | head -n 40
-          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/bin/cloudflared"
-          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/bin/cua-driver"
-          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/apparmor/local-mcp"
+          dpkg-deb --info "$DEB_PATH"
+          DEB_CONTENTS_FILE="$(mktemp)"
+          dpkg-deb --contents "$DEB_PATH" > "$DEB_CONTENTS_FILE"
+          grep -q "resources/bin/cloudflared" "$DEB_CONTENTS_FILE"
+          grep -q "resources/bin/cua-driver" "$DEB_CONTENTS_FILE"
+          grep -q "resources/apparmor/local-mcp" "$DEB_CONTENTS_FILE"
+          rm -f "$DEB_CONTENTS_FILE"
 
           mkdir -p release-out
           cp "$DEB_PATH" "$APPIMAGE_PATH" "$PATCH_ZIP" "$PATCH_MANIFEST" release-out/
