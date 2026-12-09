@@ -2,9 +2,9 @@
 
 <h1>LocalMCP</h1>
 
-<p><strong>ローカル PC / Mac をクラウド版 Gemini・ChatGPT にワンクリック接続するオープンソースデスクトップアプリ</strong></p>
+<p><strong>ローカル PC / Mac / Ubuntu Linux をクラウド版 Gemini・ChatGPT にワンクリック接続するオープンソースデスクトップアプリ</strong></p>
 
-<p>ログイン不要トンネル · Everything / Spotlight ミリ秒検索 · Cua 背景デスクトップ操作 · スマホ対応リモコン · 内蔵スキルパック</p>
+<p>ログイン不要トンネル · Everything / Spotlight / plocate ミリ秒検索 · Cua 背景デスクトップ操作 · スマホ対応リモコン · 内蔵スキルパック</p>
 
 <p>
   <a href="https://github.com/dlaq/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#ダウンロード">ダウンロード</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/dlaq/local-mcp/issues">不具合報告</a>
+  <a href="#ダウンロード">ダウンロード</a> · <a href="#ubuntu-2404--linux-導入と使い方">Ubuntu 24.04 ガイド</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/dlaq/local-mcp/issues">不具合報告</a>
 </p>
 
 </div>
@@ -73,6 +73,43 @@ curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install
 ### CLI 版
 
 Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
+
+<br>
+
+## Ubuntu 24.04 / Linux 導入と使い方
+
+**Ubuntu 24.04 LTS (x86_64)** にネイティブ対応し、Electron GUI、システムトレイ、XDG 自動起動、AppArmor 非特権 userns 対策、同梱 `cloudflared` + `cua-driver`、アプリ内サイレント更新を備えています。
+
+### 方法 1：ワンライン導入（推奨）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+```
+
+環境に応じて `.deb` / `.AppImage` / CLI モードを自動判別します（`LOCALMCP_INSTALL_MODE=deb` または `appimage` で明示指定可能）。
+
+### 方法 2：`.deb` パッケージ手動導入（Ubuntu 24.04 推奨）
+
+```bash
+sudo apt update
+sudo apt install -y ./LocalMCP-linux-amd64.deb
+```
+
+- `/etc/apparmor.d/local-mcp` と `chrome-sandbox` 権限を自動構成するため、Ubuntu 24.04 のサンドボックス制限下でもそのまま起動できます。
+- アプリメニューまたは `/opt/LocalMCP/local-mcp` から起動します。
+
+### 方法 3：ポータブル `.AppImage`
+
+```bash
+chmod +x LocalMCP-linux-x64.AppImage
+./LocalMCP-linux-x64.AppImage
+```
+
+### 補足（スクリーンショット・高速検索・設定パス）
+
+- **推奨パッケージ**：`sudo apt install -y gnome-screenshot grim scrot plocate && sudo updatedb`
+- **自動起動 / 設定保存先**：`~/.config/autostart/local-mcp.desktop` / `~/.config/local-mcp`（CLI 版は `~/.local-mcp`、`npx localmcp-cli service install` で `systemd --user` 登録可）
+- **アンインストール**：アプリ内「設定 → アンインストール」または `sudo apt remove local-mcp`
 
 <br>
 

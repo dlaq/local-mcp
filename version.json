@@ -1,33 +1,37 @@
 {
-  "version": "0.1.19",
+  "version": "0.1.0-beta",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/dlaq/local-mcp/releases/latest",
   "notes": [
-    "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
-    "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
+    "Ubuntu 24.04 桌面端首个公测版（0.1 beta）：完整迁移 Electron 图形界面、AppArmor 非特权 userns 沙箱适配、XDG 自启动（~/.config/autostart/local-mcp.desktop）与系统托盘",
+    "补齐 Linux 桌面能力与自更新闭环：新增 Wayland/X11 多工具屏幕截图、detached xdg-open、Linux cua-driver/cloudflared 与本地 Agent 路径探测，以及 .deb / .AppImage 打包、静默更新与卸载",
+    "更新源、安装脚本（install.sh / install.ps1）、README 使用指南与 GitHub Actions 构建流水线已切换至 dlaq/local-mcp，并集成 ubuntu-24.04 自动构建与 SHA-256 校验"
   ],
   "notesI18n": {
     "zh": [
-      "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
-      "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
+      "Ubuntu 24.04 桌面端首个公测版（0.1 beta）：完整迁移 Electron 图形界面、AppArmor 非特权 userns 沙箱适配、XDG 自启动（~/.config/autostart/local-mcp.desktop）与系统托盘",
+      "补齐 Linux 桌面能力与自更新闭环：新增 Wayland/X11 多工具屏幕截图、detached xdg-open、Linux cua-driver/cloudflared 与本地 Agent 路径探测，以及 .deb / .AppImage 打包、静默更新与卸载",
+      "更新源、安装脚本（install.sh / install.ps1）、README 使用指南与 GitHub Actions 构建流水线已切换至 dlaq/local-mcp，并集成 ubuntu-24.04 自动构建与 SHA-256 校验"
     ],
     "en": [
-      "Fixed localmcp-mesh (mesh.mjs) loopback endpoint auto-discovery on Desktop installs: added .mcp-artifacts/quick-session.env and live .local-mcp/cli.pid.json discovery with quoted value unwrapping so list/send work out of the box",
-      "Includes all v0.1.18 capabilities: unified L1/L2/L3 multi-engine routing (native protocol -> bundled desktop runtime -> CUA UI foreground injection), bundledBin/windowDetected capability fields, and Skills MCP exposure controls"
+      "First Ubuntu 24.04 desktop beta release (0.1 beta): full Electron GUI migration with AppArmor unprivileged userns compatibility, XDG autostart (~/.config/autostart/local-mcp.desktop), and system tray integration",
+      "Complete Linux desktop tooling & self-update lifecycle: Wayland/X11 screenshot capture chain, detached xdg-open, Linux cua-driver/cloudflared and agent binary discovery, plus .deb / .AppImage packaging, silent updates, and uninstall",
+      "Switched release feeds, installer scripts (install.sh / install.ps1), README Ubuntu 24.04 guide, and GitHub Actions CI/Release workflows to dlaq/local-mcp with ubuntu-24.04 automated builds and SHA-256 verification"
     ],
     "ja": [
-      "デスクトップ版環境における localmcp-mesh（mesh.mjs）のループバック接続先自動検出を修正：.mcp-artifacts/quick-session.env と稼働中 .local-mcp/cli.pid.json の探索およびクォート除去に対応",
-      "v0.1.18 の全機能を包含：L1/L2/L3 多エンジンルーティング、bundledBin/windowDetected メタデータ、および 05 スキルページの MCP 公開制御"
+      "Ubuntu 24.04 デスクトップ版 初回ベータ（0.1 beta）：Electron GUI、AppArmor 非特権 userns 対応、XDG 自動起動（~/.config/autostart/local-mcp.desktop）、システムトレイを完全移植",
+      "Linux デスクトップ機能と自動更新を完備：Wayland/X11 スクリーンショット、detached xdg-open、Linux 版 cua-driver/cloudflared およびエージェント探索、.deb / .AppImage パッケージング・サイレント更新・アンインストールに対応",
+      "更新ソース、インストールスクリプト（install.sh / install.ps1）、README の Ubuntu 24.04 導入ガイド、および GitHub Actions パイプラインを dlaq/local-mcp へ切り替え、ubuntu-24.04 自動ビルドと SHA-256 検証を統合"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/patch-LocalMCP-0.1.19-app-patch.zip",
-    "patchManifest": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/patch-manifest.json",
-    "winSetup": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64.msi",
-    "winPortable": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64-portable.zip",
-    "macZip": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.zip",
-    "macDmg": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.dmg",
-    "linuxDeb": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-linux-amd64.deb",
-    "linuxAppImage": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-linux-x64.AppImage"
+    "patch": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/patch-LocalMCP-0.1.0-beta-app-patch.zip",
+    "patchManifest": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/patch-manifest.json",
+    "winSetup": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-win-x64.msi",
+    "winPortable": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-win-x64-portable.zip",
+    "macZip": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-mac-arm64.zip",
+    "macDmg": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-mac-arm64.dmg",
+    "linuxDeb": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-linux-amd64.deb",
+    "linuxAppImage": "https://github.com/dlaq/local-mcp/releases/download/v0.1.0-beta/LocalMCP-0.1.0-beta-linux-x64.AppImage"
   }
 }

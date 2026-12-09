@@ -2,9 +2,9 @@
 
 <h1>LocalMCP</h1>
 
-<p><strong>One-Click Open-Source Desktop Bridge Connecting Your PC / Mac to Cloud Gemini & ChatGPT</strong></p>
+<p><strong>One-Click Open-Source Desktop Bridge Connecting Your PC / Mac / Ubuntu Linux to Cloud Gemini & ChatGPT</strong></p>
 
-<p>Zero-Login Tunneling · Millisecond Everything / Spotlight Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
+<p>Zero-Login Tunneling · Millisecond Everything / Spotlight / plocate Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
 
 <p>
   <a href="https://github.com/dlaq/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#download">Download</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/dlaq/local-mcp/issues">Issues</a>
+  <a href="#download">Download</a> · <a href="#ubuntu-2404--linux-installation--usage">Ubuntu 24.04 Guide</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/dlaq/local-mcp/issues">Issues</a>
 </p>
 
 </div>
@@ -76,6 +76,99 @@ On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints th
 
 <br>
 
+## Ubuntu 24.04 / Linux Installation & Usage
+
+LocalMCP runs natively on **Ubuntu 24.04 LTS (x86_64)** with full Electron GUI, system tray, XDG autostart, AppArmor unprivileged userns compatibility, bundled `cloudflared` + `cua-driver`, and in-app updates.
+
+### Option 1: One-Line Installer (Recommended)
+
+Automatically detects your environment (`.deb` on Ubuntu/Debian desktop, `.AppImage` on other Linux desktops, or headless CLI when no display is attached) with SHA-256 verification:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+```
+
+Force a specific install mode if needed:
+
+```bash
+# Install .deb package (recommended on Ubuntu 24.04 desktop)
+LOCALMCP_INSTALL_MODE=deb curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+
+# Install portable AppImage to ~/.local/bin/LocalMCP.AppImage
+LOCALMCP_INSTALL_MODE=appimage curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+```
+
+### Option 2: Manual `.deb` Installation (Ubuntu 24.04 Desktop)
+
+Download `LocalMCP-linux-amd64.deb` from [Releases](https://github.com/dlaq/local-mcp/releases/latest), then install with `apt` so tray, notification, AT-SPI, and `unzip` dependencies are resolved automatically:
+
+```bash
+sudo apt update
+sudo apt install -y ./LocalMCP-linux-amd64.deb
+```
+
+- Automatically installs `/etc/apparmor.d/local-mcp` and sets `chrome-sandbox` permissions so Electron launches cleanly under Ubuntu 24.04's `apparmor_restrict_unprivileged_userns=1` policy.
+- Launch **LocalMCP (本地智控)** from your Application Menu, or run `/opt/LocalMCP/local-mcp`.
+
+### Option 3: Portable `.AppImage`
+
+```bash
+chmod +x LocalMCP-linux-x64.AppImage
+./LocalMCP-linux-x64.AppImage
+```
+
+- Automatically handles Ubuntu 24.04 sandbox restrictions out of the box (no extra flags required).
+- Supports in-app atomic self-update with automatic rollback and relaunch.
+
+### Option 4: Run or Build from Source (Ubuntu 24.04)
+
+Requires **Node.js 22.12+**:
+
+```bash
+git clone https://github.com/dlaq/local-mcp.git
+cd local-mcp
+npm ci
+npx install-electron
+npm run desktop:ui
+npm run desktop
+```
+
+To build `.deb` and `.AppImage` packages locally on Ubuntu 24.04:
+
+```bash
+npm run desktop:release-linux
+# Artifacts are written to dist-release/
+```
+
+### Headless Linux Server (CLI + `systemd --user`)
+
+```bash
+# Start read-only background daemon
+npx localmcp-cli --read-only --root . --tunnel local --daemon
+
+# Print remote cockpit URL + QR code
+npx localmcp-cli ui
+
+# Register systemd user service (auto-start on boot)
+npx localmcp-cli service install
+sudo loginctl enable-linger "$USER"
+```
+
+### Ubuntu 24.04 Tips, Paths & Uninstall
+
+- **Recommended Optional Packages**:
+  ```bash
+  # Screenshots (Wayland / X11) + millisecond file indexing
+  sudo apt install -y gnome-screenshot grim scrot plocate
+  sudo updatedb
+  ```
+- **System Tray**: On Ubuntu 24.04 GNOME, ensure the built-in *Ubuntu AppIndicators* extension is enabled; closing the window keeps LocalMCP running in the tray.
+- **Autostart**: Enabling **Launch at Startup** in Settings creates `~/.config/autostart/local-mcp.desktop` (with `--silent` when silent startup is enabled).
+- **Config & Logs**: Desktop user data is stored in `~/.config/local-mcp` (CLI daemon data in `~/.local-mcp`).
+- **Uninstall**: Use **Settings → Uninstall** inside the app, or run `sudo apt remove local-mcp` (for `.deb`).
+
+<br>
+
 ## Quick Start
 
 ### 1. Start Tunnel & Copy Connector URL
@@ -114,9 +207,9 @@ Type `@` in your cloud chat to pick your linked LocalMCP instance and run guarde
 
 On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the top of instructions, and syncs auto-localized skills (`~/.agents`, `~/.codex`, `~/.claude`, `~/.cursor`, `~/.dsh`):
 
-- **Files & Millisecond Search**: `list_directory`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `transfer_file`, `search_files` (native Windows Everything IPC reuse + bundled fallback, native Spotlight `mdfind` on macOS)
+- **Files & Millisecond Search**: `list_directory`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `transfer_file`, `search_files` (native Windows Everything IPC reuse + bundled fallback, native Spotlight `mdfind` on macOS, `plocate` / `locate` on Linux)
 - **Shell, Port Preview & Zero-Drop Updates**: `computer_status`, `code_diagnostics`, `run_shell`, `run_powershell`, `run_command`, `expose_port` (SSH-free local port & reverse cloud-sandbox preview over active tunnel), `self_update` (~300ms live hot-swap without dropping active tunnels)
-- **Background Desktop Control**: `desktop_inspect`, `desktop_act`, `take_screenshot`, `open_target`, `run_applescript` + pointer fallback (Cua accessibility tree inspection & actions without stealing mouse focus)
+- **Background Desktop Control**: `desktop_inspect`, `desktop_act`, `take_screenshot` (Windows / macOS / Linux Wayland & X11), `open_target`, `run_applescript` + pointer fallback (Cua accessibility tree inspection & actions without stealing mouse focus)
 - **Multi-Agent Mesh & Skill Packs**: `agent_list`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`, plus auto-localized `localmcp-mesh` and cross-platform `localmcp-calendar` (Windows + macOS)
 
 <br>

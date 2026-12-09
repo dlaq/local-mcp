@@ -2,9 +2,9 @@
 
 <h1>LocalMCP · 本地智控</h1>
 
-<p><strong>一键把本地电脑接进云端 Gemini / ChatGPT 的开源桌面端</strong></p>
+<p><strong>一键把本地 Windows / macOS / Ubuntu Linux 接进云端 Gemini / ChatGPT 的开源桌面端</strong></p>
 
-<p>免登录穿透 · Everything / Spotlight 毫秒检索 · Cua 无焦点桌面操控 · 手机多端遥控 · 内置跨平台技能包</p>
+<p>免登录穿透 · Everything / Spotlight / plocate 毫秒检索 · Cua 无焦点桌面操控 · 手机多端遥控 · 内置跨平台技能包</p>
 
 <p>
   <a href="https://github.com/dlaq/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#下载">立即下载</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/dlaq/local-mcp/issues">问题反馈</a>
+  <a href="#下载">立即下载</a> · <a href="#ubuntu-2404--linux-安装与使用">Ubuntu 24.04 指南</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/dlaq/local-mcp/issues">问题反馈</a>
 </p>
 
 </div>
@@ -76,6 +76,98 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 
 <br>
 
+## Ubuntu 24.04 / Linux 安装与使用
+
+LocalMCP 原生支持 **Ubuntu 24.04 LTS (x86_64)**，提供完整 Electron 图形界面、系统托盘、XDG 开机自启、AppArmor 非特权 userns 沙箱适配、内置 `cloudflared` + `cua-driver` 以及应用内静默更新。
+
+### 方式一：一行命令安装（推荐）
+
+自动识别当前环境（Ubuntu/Debian 桌面端自动安装 `.deb`，其它 Linux 桌面端安装 `.AppImage`，无图形界面自动引导 CLI），内置 SHA-256 校验：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+```
+
+如需手动指定安装模式：
+
+```bash
+# 指定安装 .deb 安装包（Ubuntu 24.04 桌面端推荐）
+LOCALMCP_INSTALL_MODE=deb curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+
+# 指定安装便携 AppImage 到 ~/.local/bin/LocalMCP.AppImage
+LOCALMCP_INSTALL_MODE=appimage curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
+```
+
+### 方式二：手动安装 `.deb`（Ubuntu 24.04 桌面端推荐）
+
+前往 [GitHub Releases](https://github.com/dlaq/local-mcp/releases/latest) 下载 `LocalMCP-linux-amd64.deb`，使用 `apt` 安装以自动补齐托盘、通知、AT-SPI 与 `unzip` 依赖：
+
+```bash
+sudo apt update
+sudo apt install -y ./LocalMCP-linux-amd64.deb
+```
+
+- 安装脚本会自动部署 `/etc/apparmor.d/local-mcp` 并配置 `chrome-sandbox` 权限，解决 Ubuntu 24.04 默认 `apparmor_restrict_unprivileged_userns=1` 导致的 Electron 沙箱报错。
+- 安装后可直接从系统应用菜单启动 **本地智控 (LocalMCP)**，或在终端运行 `/opt/LocalMCP/local-mcp`。
+
+### 方式三：运行便携版 `.AppImage`
+
+```bash
+chmod +x LocalMCP-linux-x64.AppImage
+./LocalMCP-linux-x64.AppImage
+```
+
+- 自动适配 Ubuntu 24.04 沙箱限制，无需手动追加启动参数。
+- 支持应用内原子覆盖热替换升级（含备份回滚与自动重启）。
+
+### 方式四：Ubuntu 24.04 源码运行与本地打包
+
+需要 **Node.js 22.12+**：
+
+```bash
+git clone https://github.com/dlaq/local-mcp.git
+cd local-mcp
+npm ci
+npx install-electron
+npm run desktop:ui
+npm run desktop
+```
+
+在 Ubuntu 24.04 本机构建 `.deb` 与 `.AppImage` 安装包：
+
+```bash
+npm run desktop:release-linux
+# 构建产物输出至 dist-release/
+```
+
+### 无头 Linux 服务器（CLI + `systemd --user` 常驻）
+
+```bash
+# 启动只读后台服务
+npx localmcp-cli --read-only --root . --tunnel local --daemon
+
+# 输出远程工作台地址与终端二维码
+npx localmcp-cli ui
+
+# 注册用户级 systemd 开机自启
+npx localmcp-cli service install
+sudo loginctl enable-linger "$USER"
+```
+
+### Ubuntu 24.04 使用说明与卸载
+
+- **推荐可选组件（截图与毫秒快搜）**：
+  ```bash
+  sudo apt install -y gnome-screenshot grim scrot plocate
+  sudo updatedb
+  ```
+- **系统托盘**：Ubuntu 24.04 GNOME 请确保已启用内置的 *Ubuntu AppIndicators* 扩展；关闭主窗口后自动轻量驻留托盘。
+- **开机自启**：在设置页开启「开机自动启动」后会自动生成 `~/.config/autostart/local-mcp.desktop`（勾选静默启动时自动附带 `--silent`）。
+- **配置与日志目录**：桌面端位于 `~/.config/local-mcp`（CLI 模式位于 `~/.local-mcp`）。
+- **卸载**：可直接在应用「设置 → 卸载」一键卸载，或执行 `sudo apt remove local-mcp`（`.deb` 版）。
+
+<br>
+
 ## 快速使用
 
 ### 1. 一键启动并复制连接地址
@@ -114,9 +206,9 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 
 连接后按运行平台精简暴露核心工具，自动置顶注入 `GUIDE.md` 偏好规则与本机技能索引（自动同步 `~/.agents`、`~/.codex`、`~/.claude`、`~/.cursor`、`~/.dsh` 等目录，随界面语言自动切换中/英/日技能文档）：
 
-- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 优先走原生 IPC 复用本机 Everything 或内置索引、macOS 调 Spotlight `mdfind` 毫秒检索）
+- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 优先走原生 IPC 复用本机 Everything 或内置索引、macOS 调 Spotlight `mdfind`、Linux 调 `plocate` / `locate` 毫秒检索）
 - **终端、端口预览与热更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（免 SSH 复用现有隧道透出本地端口或云端沙箱反向预览）、`self_update`（约 300ms 无损热更新，不断隧道不变密钥）
-- **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
+- **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`（支持 Windows / macOS / Linux Wayland & X11）、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
 - **多智能体协同与技能包**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，内置 `localmcp-mesh` 多智能体协作与 `localmcp-calendar`（Windows + macOS 本地日程提醒）一键技能包
 
 <br>
