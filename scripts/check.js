@@ -21,7 +21,13 @@ const ver = String(pkg.version || "").trim();
 for (const doc of ["README.md", "docs/README_ZH.md", "docs/README_JA.md"]) {
   if (!existsSync(doc)) continue;
   const text = readFileSync(doc, "utf8");
-  for (const suffix of ["win-x64.msi", "win-x64-portable.zip", "mac-arm64.dmg"]) {
+  for (const suffix of [
+    "win-x64.msi",
+    "win-x64-portable.zip",
+    "mac-arm64.dmg",
+    "linux-amd64.deb",
+    "linux-x64.AppImage",
+  ]) {
     const permanent = `releases/latest/download/LocalMCP-${suffix}`;
     const versioned = `releases/download/v${ver}/LocalMCP-${ver}-${suffix}`;
     if (!text.includes(permanent) && !text.includes(versioned)) {

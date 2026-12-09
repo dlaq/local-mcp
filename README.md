@@ -7,10 +7,10 @@
 <p>Zero-Login Tunneling · Millisecond Everything / Spotlight Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
 
 <p>
-  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
+  <a href="https://github.com/dlaq/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
   <img src="docs/badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
-  <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/dlaq/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/dlaq/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="docs/badges/license.svg" alt="Apache-2.0 License" /></a>
 </p>
 
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#download">Download</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
+  <a href="#download">Download</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/dlaq/local-mcp/issues">Issues</a>
 </p>
 
 </div>
@@ -48,24 +48,26 @@
 
 | Platform | Type | Direct Download (Always Latest) |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent MSI Installer | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| Windows x64 | One-Click Silent MSI Installer | [LocalMCP-win-x64.msi](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
+| Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| Ubuntu 24.04 / Debian x64 | DEB Package (AppArmor + Tray Ready) | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
+| Linux x64 | Portable AppImage | [LocalMCP-linux-x64.AppImage](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) |
 
 > On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**, or use the one-line installer below (automatically clears quarantine attributes).
 >
-> Checksums (`SHA256SUMS.txt`) and all assets are available on [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest).
+> Checksums (`SHA256SUMS.txt`) and all assets are available on [GitHub Releases](https://github.com/dlaq/local-mcp/releases/latest).
 
 #### One-Line Quick Install (Resumable Download + SHA-256 Verification + Silent Install)
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.ps1 | iex
 ```
 
 ```bash
-# macOS (Apple Silicon)
-curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
+# macOS (Apple Silicon) & Ubuntu 24.04 / Linux (x64)
+curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
 ```
 
 ### CLI

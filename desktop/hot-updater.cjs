@@ -167,7 +167,15 @@ function extractZipArchive(zipPath, destDir) {
     return;
   }
 
-  execFileSync("unzip", ["-oq", zipPath, "-d", destDir], { timeout: 30000 });
+  try {
+    execFileSync("unzip", ["-oq", zipPath, "-d", destDir], { timeout: 30000 });
+  } catch (err) {
+    if (err?.code === "ENOENT" || process.platform === "linux") {
+      execFileSync("python3", ["-m", "zipfile", "-e", zipPath, destDir], { timeout: 30000 });
+    } else {
+      throw err;
+    }
+  }
   normalizeExtractedBackslashEntries(destDir);
 }
 
@@ -1133,6 +1141,209 @@ function launchMacUninstallScript({
   return { scriptPath, appBundlePath, dataDir, purgeAllData: Boolean(purgeAllData) };
 }
 
+function resolveLinuxAppImagePath(env = process.env) {
+  return String(env?.APPIMAGE || "").trim();
+}
+
+function buildLinuxAppImageUpdateScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if [ -z \"$__MCP_UPD_PID\" ] || ! kill -0 \"$__MCP_UPD_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "TARGET=\"$__MCP_UPD_APPIMAGE\"",
+    "SRC=\"$__MCP_UPD_INSTALLER\"",
+    "if [ -n \"$TARGET\" ] && [ -n \"$SRC\" ] && [ -f \"$SRC\" ]; then",
+    "  BACKUP=\"${TARGET}.bak.$$\"",
+    "  TMP_NEW=\"${TARGET}.new.$$\"",
+    "  rm -f \"$BACKUP\" \"$TMP_NEW\"",
+    "  if cp \"$SRC\" \"$TMP_NEW\" && chmod 0755 \"$TMP_NEW\"; then",
+    "    MOVED_OLD=0",
+    "    if [ -e \"$TARGET\" ]; then",
+    "      if mv \"$TARGET\" \"$BACKUP\"; then",
+    "        MOVED_OLD=1",
+    "      fi",
+    "    fi",
+    "    if mv \"$TMP_NEW\" \"$TARGET\"; then",
+    "      rm -f \"$BACKUP\"",
+    "      if [ \"$SRC\" != \"$TARGET\" ]; then",
+    "        rm -f \"$SRC\"",
+    "      fi",
+    "    else",
+    "      rm -f \"$TMP_NEW\"",
+    "      if [ \"$MOVED_OLD\" = \"1\" ] && [ -e \"$BACKUP\" ]; then",
+    "        mv \"$BACKUP\" \"$TARGET\"",
+    "      fi",
+    "    fi",
+    "  else",
+    "    rm -f \"$TMP_NEW\"",
+    "  fi",
+    "fi",
+    "if [ -n \"$TARGET\" ] && [ -x \"$TARGET\" ]; then",
+    "  if [ \"$__MCP_UPD_SILENT\" = \"1\" ] && [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    nohup \"$TARGET\" --silent --reconnect-once >/dev/null 2>&1 &",
+    "  elif [ \"$__MCP_UPD_SILENT\" = \"1\" ]; then",
+    "    nohup \"$TARGET\" --silent >/dev/null 2>&1 &",
+    "  elif [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    nohup \"$TARGET\" --reconnect-once >/dev/null 2>&1 &",
+    "  else",
+    "    nohup \"$TARGET\" >/dev/null 2>&1 &",
+    "  fi",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function buildLinuxDebUpdateScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if [ -z \"$__MCP_UPD_PID\" ] || ! kill -0 \"$__MCP_UPD_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "DEB=\"$__MCP_UPD_INSTALLER\"",
+    "INSTALLED=0",
+    "if [ -n \"$DEB\" ] && [ -f \"$DEB\" ]; then",
+    "  if command -v pkexec >/dev/null 2>&1; then",
+    "    if pkexec apt-get install -y \"$DEB\" >/dev/null 2>&1; then",
+    "      INSTALLED=1",
+    "    elif pkexec dpkg -i \"$DEB\" >/dev/null 2>&1; then",
+    "      pkexec apt-get install -f -y >/dev/null 2>&1 || true",
+    "      INSTALLED=1",
+    "    fi",
+    "  fi",
+    "  if [ \"$INSTALLED\" = \"0\" ] && command -v xdg-open >/dev/null 2>&1; then",
+    "    xdg-open \"$DEB\" >/dev/null 2>&1 &",
+    "  fi",
+    "  if [ \"$INSTALLED\" = \"1\" ]; then",
+    "    rm -f \"$DEB\"",
+    "  fi",
+    "fi",
+    "LAUNCH_BIN=\"\"",
+    "for cand in /opt/LocalMCP/local-mcp /usr/lib/local-mcp/local-mcp /usr/bin/local-mcp; do",
+    "  if [ -x \"$cand\" ]; then",
+    "    LAUNCH_BIN=\"$cand\"",
+    "    break",
+    "  fi",
+    "done",
+    "if [ \"$INSTALLED\" = \"1\" ] && [ -n \"$LAUNCH_BIN\" ]; then",
+    "  if [ \"$__MCP_UPD_SILENT\" = \"1\" ] && [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    nohup \"$LAUNCH_BIN\" --silent --reconnect-once >/dev/null 2>&1 &",
+    "  elif [ \"$__MCP_UPD_SILENT\" = \"1\" ]; then",
+    "    nohup \"$LAUNCH_BIN\" --silent >/dev/null 2>&1 &",
+    "  elif [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    nohup \"$LAUNCH_BIN\" --reconnect-once >/dev/null 2>&1 &",
+    "  else",
+    "    nohup \"$LAUNCH_BIN\" >/dev/null 2>&1 &",
+    "  fi",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchLinuxSilentInstaller({
+  installerPath,
+  currentPid = process.pid,
+  appImagePath = resolveLinuxAppImagePath(),
+  relaunchArgs = [],
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  const lower = String(installerPath || "").toLowerCase();
+  const isAppImage = lower.endsWith(".appimage");
+  const isDeb = lower.endsWith(".deb");
+  if (!isAppImage && !isDeb) {
+    throw new Error(`Unsupported Linux installer format: ${installerPath}`);
+  }
+  if (isAppImage && !appImagePath) {
+    throw new Error("Unable to resolve current Linux AppImage path (APPIMAGE env missing).");
+  }
+  const scriptBody = isAppImage ? buildLinuxAppImageUpdateScript() : buildLinuxDebUpdateScript();
+  const scriptPath = path.join(tmpDir, `localmcp-linux-update-${Date.now()}.sh`);
+  fs.writeFileSync(scriptPath, scriptBody + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const args = Array.isArray(relaunchArgs) ? relaunchArgs : [];
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...env,
+      __MCP_UPD_PID: String(currentPid),
+      __MCP_UPD_INSTALLER: String(installerPath),
+      __MCP_UPD_APPIMAGE: String(appImagePath || ""),
+      __MCP_UPD_SILENT: args.includes("--silent") ? "1" : "0",
+      __MCP_UPD_RECONNECT: args.includes("--reconnect-once") ? "1" : "0",
+    },
+  });
+  child?.unref?.();
+  return { scriptPath, mode: isAppImage ? "appimage" : "deb", appImagePath: appImagePath || "" };
+}
+
+function buildLinuxUninstallScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if [ -z \"$__MCP_UNINST_PID\" ] || ! kill -0 \"$__MCP_UNINST_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "CFG_HOME=\"${XDG_CONFIG_HOME:-$HOME/.config}\"",
+    "DATA_HOME=\"${XDG_DATA_HOME:-$HOME/.local/share}\"",
+    "rm -f \"$CFG_HOME/autostart/local-mcp.desktop\" \"$DATA_HOME/applications/local-mcp.desktop\"",
+    "if [ \"$__MCP_UNINST_PURGE\" = \"1\" ] && [ -n \"$__MCP_UNINST_DATA_DIR\" ] && [ -e \"$__MCP_UNINST_DATA_DIR\" ]; then",
+    "  rm -rf \"$__MCP_UNINST_DATA_DIR\"",
+    "fi",
+    "if [ -n \"$__MCP_UNINST_APPIMAGE\" ] && [ -f \"$__MCP_UNINST_APPIMAGE\" ]; then",
+    "  rm -f \"$__MCP_UNINST_APPIMAGE\"",
+    "elif command -v dpkg >/dev/null 2>&1 && dpkg -s local-mcp >/dev/null 2>&1; then",
+    "  if command -v pkexec >/dev/null 2>&1; then",
+    "    pkexec apt-get remove -y local-mcp >/dev/null 2>&1 || pkexec dpkg -r local-mcp >/dev/null 2>&1 || true",
+    "  fi",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchLinuxUninstallScript({
+  currentPid = process.pid,
+  appImagePath = resolveLinuxAppImagePath(),
+  dataDir = "",
+  purgeAllData = false,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  const scriptPath = path.join(tmpDir, `localmcp-linux-uninstall-${Date.now()}.sh`);
+  fs.writeFileSync(scriptPath, buildLinuxUninstallScript() + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...env,
+      __MCP_UNINST_PID: String(currentPid),
+      __MCP_UNINST_APPIMAGE: String(appImagePath || ""),
+      __MCP_UNINST_DATA_DIR: String(dataDir || ""),
+      __MCP_UNINST_PURGE: purgeAllData ? "1" : "0",
+    },
+  });
+  child?.unref?.();
+  return { scriptPath, appImagePath: appImagePath || "", dataDir, purgeAllData: Boolean(purgeAllData) };
+}
+
 module.exports = {
   compareSemver,
   computeRuntimeAbi,
@@ -1164,4 +1375,10 @@ module.exports = {
   launchWindowsUninstallScript,
   buildMacUninstallScript,
   launchMacUninstallScript,
+  resolveLinuxAppImagePath,
+  buildLinuxAppImageUpdateScript,
+  buildLinuxDebUpdateScript,
+  launchLinuxSilentInstaller,
+  buildLinuxUninstallScript,
+  launchLinuxUninstallScript,
 };

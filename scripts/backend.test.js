@@ -2446,7 +2446,7 @@ test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads ce
   assert.ok(helperHtml.includes('xattr -cr "/Applications/LocalMCP.app"'));
   assert.ok(helperHtml.includes('hdiutil detach "$VOL" -quiet'));
   assert.ok(helperHtml.includes("复制给 AI 助手"));
-  assert.ok(helperHtml.includes("https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh"));
+  assert.ok(helperHtml.includes("https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh"));
 
   // 3. isRunningFromMacDmgVolume & ejectMountedLocalMcpDmgs
   assert.equal(
@@ -4630,4 +4630,123 @@ test("skills exposure toggles isolate MCP instructions and computer_status witho
   assert.equal(await readFile(path.join(primaryCustomDir, exposedName, "SKILL.md"), "utf8"), exposedMd);
   assert.equal(await readFile(path.join(primaryCustomDir, hiddenName, "SKILL.md"), "utf8"), hiddenMd);
   assert.equal(buildServerInstructions({ config }).includes(hiddenName), false);
+});
+
+test("Ubuntu 24.04 Linux desktop migration: platform routing, binary discovery, installers, and release notes", async t => {
+  const dir = await temporary(t);
+  const { existsSync } = await import("node:fs");
+  const { platformLabel } = await import("../src/core/config.js");
+  const {
+    findBundledCodexCandidates,
+    findBundledDshCandidates,
+    findBundledAppExecutable,
+  } = await import("../src/agents/providers.js");
+  const { buildReleaseNotesMarkdown } = await import("./format-release-notes.mjs");
+  const hu = hotUpdater;
+
+  // 1. platformLabel maps linux -> Linux
+  assert.equal(platformLabel("linux"), "Linux");
+  assert.equal(platformLabel("darwin"), "macOS");
+  assert.equal(platformLabel("win32"), "Windows");
+
+  // 2. Linux agent binary & AppImage discovery
+  const fakeHome = path.join(dir, "home");
+  await mkdir(path.join(fakeHome, "Applications"), { recursive: true });
+  await mkdir(path.join(fakeHome, ".local", "bin"), { recursive: true });
+  const fakeCursorAppImage = path.join(fakeHome, "Applications", "Cursor-1.2.3.AppImage");
+  await writeFile(fakeCursorAppImage, "#!/bin/sh\n", "utf8");
+  const linuxCodex = findBundledCodexCandidates({ platform: "linux", home: fakeHome });
+  assert.ok(linuxCodex.includes("/usr/local/bin/codex"));
+  assert.ok(linuxCodex.includes(path.join(fakeHome, ".local", "bin", "codex")));
+  const linuxDsh = findBundledDshCandidates({ platform: "linux", home: fakeHome });
+  assert.ok(linuxDsh.includes("/usr/local/bin/dsh"));
+  assert.equal(findBundledAppExecutable("cursor", { platform: "linux", home: fakeHome }), fakeCursorAppImage);
+
+  // 3. RuntimeManager Linux update URL routing (.deb vs .AppImage) & pruning
+  const dataDir = path.join(dir, "data");
+  const manager = new RuntimeManager(dir, { dataDir });
+  const downloads = {
+    winSetup: "https://github.com/dlaq/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-win-x64.msi",
+    macDmg: "https://github.com/dlaq/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-mac-arm64.dmg",
+    linuxDeb: "https://github.com/dlaq/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-linux-amd64.deb",
+    linuxAppImage: "https://github.com/dlaq/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-linux-x64.AppImage",
+  };
+  assert.equal(
+    manager.pickPlatformDownloadUrl(downloads, "https://example.com", { platform: "linux", env: {} }),
+    downloads.linuxDeb
+  );
+  assert.equal(
+    manager.pickPlatformDownloadUrl(downloads, "https://example.com", {
+      platform: "linux",
+      env: { APPIMAGE: "/home/user/.local/bin/LocalMCP.AppImage" },
+    }),
+    downloads.linuxAppImage
+  );
+
+  const dlDir = manager.downloadsDir;
+  await mkdir(dlDir, { recursive: true });
+  const oldDeb = path.join(dlDir, "LocalMCP-0.0.1-linux-amd64.deb");
+  const oldAppImage = path.join(dlDir, "LocalMCP-0.0.1-linux-x64.AppImage");
+  const newerAppImage = path.join(dlDir, "LocalMCP-99.0.0-linux-x64.AppImage");
+  await writeFile(oldDeb, "deb", "utf8");
+  await writeFile(oldAppImage, "appimage", "utf8");
+  await writeFile(newerAppImage, "appimage", "utf8");
+  const pruned = manager.pruneDownloadedUpdates({ scanDirs: [dlDir] });
+  assert.ok(pruned.removed.includes(oldDeb));
+  assert.ok(pruned.removed.includes(oldAppImage));
+  assert.ok(!pruned.removed.includes(newerAppImage));
+
+  // 4. Linux silent installer & uninstall script builders
+  const spawnCalls = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    spawnCalls.push({ cmd, args, opts });
+    return { unref() {} };
+  };
+  const appImgRes = hu.launchLinuxSilentInstaller({
+    installerPath: path.join(dir, "LocalMCP-99.0.0-linux-x64.AppImage"),
+    currentPid: 999999,
+    appImagePath: "/home/user/.local/bin/LocalMCP.AppImage",
+    relaunchArgs: ["--silent", "--reconnect-once"],
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.equal(appImgRes.mode, "appimage");
+  assert.ok(existsSync(appImgRes.scriptPath));
+  assert.equal(spawnCalls[0].cmd, "/bin/sh");
+  assert.equal(spawnCalls[0].opts.env.__MCP_UPD_SILENT, "1");
+  assert.equal(spawnCalls[0].opts.env.__MCP_UPD_RECONNECT, "1");
+
+  const debRes = hu.launchLinuxSilentInstaller({
+    installerPath: path.join(dir, "LocalMCP-99.0.0-linux-amd64.deb"),
+    currentPid: 999999,
+    appImagePath: "",
+    relaunchArgs: [],
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.equal(debRes.mode, "deb");
+  assert.ok(existsSync(debRes.scriptPath));
+
+  const uninstRes = hu.launchLinuxUninstallScript({
+    currentPid: 999999,
+    appImagePath: "/home/user/.local/bin/LocalMCP.AppImage",
+    dataDir: "/home/user/.config/local-mcp",
+    purgeAllData: true,
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.equal(uninstRes.purgeAllData, true);
+  assert.ok(existsSync(uninstRes.scriptPath));
+  const uninstBody = await readFile(uninstRes.scriptPath, "utf8");
+  assert.ok(uninstBody.includes("autostart/local-mcp.desktop"));
+  assert.ok(uninstBody.includes("dpkg -s local-mcp"));
+
+  // 5. Release notes include Linux .deb and .AppImage links under dlaq/local-mcp
+  const md = buildReleaseNotesMarkdown({
+    tagName: "v98.2.0",
+    versionMeta: { version: "98.2.0", notesI18n: { zh: ["测试"], en: ["Test"], ja: ["テスト"] } },
+  });
+  assert.ok(md.includes("LocalMCP-98.2.0-linux-amd64.deb"));
+  assert.ok(md.includes("LocalMCP-98.2.0-linux-x64.AppImage"));
+  assert.ok(md.includes("https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh"));
 });

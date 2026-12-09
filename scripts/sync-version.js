@@ -29,7 +29,12 @@ if (existsSync(versionJsonPath)) {
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
     macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
     macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
+    linuxDeb: `${dlBase}/LocalMCP-${ver}-linux-amd64.deb`,
+    linuxAppImage: `${dlBase}/LocalMCP-${ver}-linux-x64.AppImage`,
   };
+  if (repoBase) {
+    vj.releasePage = `${repoBase}/releases/latest`;
+  }
   writeFileSync(versionJsonPath, JSON.stringify(vj, null, 2) + "\n", "utf8");
 }
 
@@ -38,8 +43,8 @@ const badgePath = path.join(ROOT, "docs", "badges", "version.svg");
 if (existsSync(badgePath)) {
   const prevSvg = readFileSync(badgePath, "utf8");
   const nextSvg = prevSvg
-    .replace(/version: v[\d.]+/g, `version: v${ver}`)
-    .replace(/>v[\d.]+</g, `>v${ver}<`);
+    .replace(/version: v[\d.]+(?:-[0-9A-Za-z.-]+)?/g, `version: v${ver}`)
+    .replace(/>v[\d.]+(?:-[0-9A-Za-z.-]+)?</g, `>v${ver}<`);
   writeFileSync(badgePath, nextSvg, "utf8");
 }
 
@@ -49,8 +54,14 @@ for (const rel of ["README.md", "docs/README_ZH.md", "docs/README_JA.md"]) {
   if (!existsSync(full)) continue;
   const prev = readFileSync(full, "utf8");
   const next = prev
-    .replace(/\/releases\/download\/v[\d.]+\/LocalMCP-[\d.]+-/g, `/releases/download/v${ver}/LocalMCP-${ver}-`)
-    .replace(/LocalMCP-[\d.]+-(win-x64\.msi|win-x64-setup\.exe|win-x64-portable\.zip|mac-arm64\.dmg)/g, `LocalMCP-${ver}-$1`);
+    .replace(
+      /\/releases\/download\/v[\d.]+(?:-[0-9A-Za-z.-]+)?\/LocalMCP-[\d.]+(?:-[0-9A-Za-z.-]+)?-/g,
+      `/releases/download/v${ver}/LocalMCP-${ver}-`
+    )
+    .replace(
+      /LocalMCP-[\d.]+(?:-[0-9A-Za-z.-]+)?-(win-x64\.msi|win-x64-setup\.exe|win-x64-portable\.zip|mac-arm64\.dmg|linux-amd64\.deb|linux-x64\.AppImage)/g,
+      `LocalMCP-${ver}-$1`
+    );
   writeFileSync(full, next, "utf8");
 }
 

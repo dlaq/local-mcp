@@ -52,6 +52,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
           PKG_NAME="$(node -p "require('./package.json').name")"
           PKG_VER="$(node -p "require('./package.json').version")"
           if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
@@ -330,10 +334,150 @@ jobs:
           cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
           gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
 
+  build-linux:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build Ubuntu 24.04 x64 (.deb + AppImage) & Attach to Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Syntax check and run tests
+        run: |
+          npm run check
+          npm test
+
+      - name: Build Ubuntu 24.04 .deb & AppImage
+        run: npm run desktop:release-linux
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Linux release artifacts, ELF binaries & privacy whitelist
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "Runner arch: $ARCH"
+          test "$ARCH" = "x86_64"
+          VER="$(node -p "require('./package.json').version")"
+          DEB_PATH="dist-release/LocalMCP-${VER}-linux-amd64.deb"
+          APPIMAGE_PATH="dist-release/LocalMCP-${VER}-linux-x64.AppImage"
+          for ART in "$DEB_PATH" "$APPIMAGE_PATH"; do
+            test -f "$ART"
+            SIZE="$(stat -c%s "$ART")"
+            if [ "$SIZE" -lt 41943040 ]; then
+              echo "Linux artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              exit 1
+            fi
+            echo "OK: $ART ($SIZE bytes)"
+          done
+
+          UNPACKED_DIR="dist-release/linux-unpacked"
+          test -d "$UNPACKED_DIR"
+          test -f "$UNPACKED_DIR/resources/app/desktop/migration.cjs"
+          test -f "$UNPACKED_DIR/resources/app/desktop/hot-updater.cjs"
+          test -f "$UNPACKED_DIR/resources/app/src/server.js"
+          test -f "$UNPACKED_DIR/resources/apparmor/local-mcp"
+
+          BIN_DIR="$UNPACKED_DIR/resources/bin"
+          for bin in cloudflared cua-driver; do
+            test -x "$BIN_DIR/$bin"
+            INFO="$(file "$BIN_DIR/$bin")"
+            echo "$INFO"
+            echo "$INFO" | grep -qi "ELF 64-bit"
+            echo "$INFO" | grep -qi "x86-64"
+          done
+          "$BIN_DIR/cloudflared" --version
+
+          for forbidden in GUIDE.md .env; do
+            if [ -e "$UNPACKED_DIR/resources/app/$forbidden" ]; then
+              echo "Forbidden private file packaged in Linux app: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          dpkg-deb --info "$DEB_PATH" | head -n 40
+          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/bin/cloudflared"
+          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/bin/cua-driver"
+          dpkg-deb --contents "$DEB_PATH" | grep -q "resources/apparmor/local-mcp"
+
+          mkdir -p release-out
+          cp "$DEB_PATH" "$APPIMAGE_PATH" release-out/
+          cp "$DEB_PATH" "release-out/LocalMCP-linux-amd64.deb"
+          cp "$APPIMAGE_PATH" "release-out/LocalMCP-linux-x64.AppImage"
+          (cd release-out && sha256sum LocalMCP-* > SHA256SUMS-linux.txt)
+          cat release-out/SHA256SUMS-linux.txt
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Attach Linux packages to GitHub Release
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG_NAME="${INPUT_TAG}"
+          else
+            TAG_NAME="v${PKG_VER}"
+          fi
+
+          for i in $(seq 1 36); do
+            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+              if gh release download "$TAG_NAME" -p "SHA256SUMS.txt" -D release-out --clobber >/dev/null 2>&1; then
+                awk '
+                  FNR == NR {
+                    if (NF >= 2) lin[$2] = $0
+                    next
+                  }
+                  {
+                    if (NF >= 2 && !($2 in lin)) print $0
+                  }
+                  END {
+                    for (k in lin) print lin[k]
+                  }
+                ' release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt | sort -k2 > release-out/SHA256SUMS.merged.txt
+                mv release-out/SHA256SUMS.merged.txt release-out/SHA256SUMS.txt
+              else
+                cp release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt
+              fi
+              gh release upload "$TAG_NAME" release-out/* --clobber
+              exit 0
+            fi
+            sleep 10
+          done
+          cp release-out/SHA256SUMS-linux.txt release-out/SHA256SUMS.txt
+          gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
+
   sync-latest-aliases:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}
     name: Sync Unversioned Latest-Download Aliases
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
@@ -352,15 +496,20 @@ jobs:
           TAG_NAME="${INPUT_TAG:-v${PKG_VER}}"
           VER="${TAG_NAME#v}"
           mkdir -p alias-tmp
-          gh release download "$TAG_NAME" -D alias-tmp \
-            -p "LocalMCP-${VER}-win-x64.msi" \
-            -p "LocalMCP-${VER}-win-x64-portable.zip" \
-            -p "LocalMCP-${VER}-mac-arm64.dmg"
-          mv "alias-tmp/LocalMCP-${VER}-win-x64.msi" "alias-tmp/LocalMCP-win-x64.msi"
-          mv "alias-tmp/LocalMCP-${VER}-win-x64-portable.zip" "alias-tmp/LocalMCP-win-x64-portable.zip"
-          mv "alias-tmp/LocalMCP-${VER}-mac-arm64.dmg" "alias-tmp/LocalMCP-mac-arm64.dmg"
-          gh release upload "$TAG_NAME" \
-            "alias-tmp/LocalMCP-win-x64.msi" \
-            "alias-tmp/LocalMCP-win-x64-portable.zip" \
-            "alias-tmp/LocalMCP-mac-arm64.dmg" \
-            --clobber
+          UPLOAD_FILES=()
+          for pair in \
+            "LocalMCP-${VER}-win-x64.msi:LocalMCP-win-x64.msi" \
+            "LocalMCP-${VER}-win-x64-portable.zip:LocalMCP-win-x64-portable.zip" \
+            "LocalMCP-${VER}-mac-arm64.dmg:LocalMCP-mac-arm64.dmg" \
+            "LocalMCP-${VER}-linux-amd64.deb:LocalMCP-linux-amd64.deb" \
+            "LocalMCP-${VER}-linux-x64.AppImage:LocalMCP-linux-x64.AppImage"; do
+            SRC="${pair%%:*}"
+            DST="${pair##*:}"
+            if gh release download "$TAG_NAME" -D alias-tmp -p "$SRC" 2>/dev/null; then
+              mv "alias-tmp/${SRC}" "alias-tmp/${DST}"
+              UPLOAD_FILES+=("alias-tmp/${DST}")
+            fi
+          done
+          if [ "${#UPLOAD_FILES[@]}" -gt 0 ]; then
+            gh release upload "$TAG_NAME" "${UPLOAD_FILES[@]}" --clobber
+          fi

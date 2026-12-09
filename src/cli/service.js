@@ -20,9 +20,26 @@ export function service(command, t) {
   } else {
     if (!fs.existsSync(path.join(home, "cli.json"))) throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP"));
     const quote = value => '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", "$$") + '"';
+    const pathParts = [
+      path.dirname(process.execPath),
+      ...(process.env.PATH ? process.env.PATH.split(path.delimiter) : []),
+      path.join(os.homedir(), ".local", "bin"),
+      "/usr/local/bin",
+      "/usr/bin",
+      "/bin",
+    ].filter(Boolean);
+    const servicePath = Array.from(new Set(pathParts)).join(":");
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(target, marker + "[Unit]\nDescription=LocalMCP CLI\n[Service]\nExecStart=" +
-      quote(process.execPath) + " " + quote(entry) + " --resume --foreground\nRestart=on-failure\n[Install]\nWantedBy=default.target\n");
+    fs.writeFileSync(
+      target,
+      marker +
+        "[Unit]\nDescription=LocalMCP CLI\nWants=network-online.target\nAfter=network-online.target\n" +
+        "[Service]\n" +
+        "Environment=" + quote("PATH=" + servicePath) + "\n" +
+        "ExecStart=" + quote(process.execPath) + " " + quote(entry) + " --resume --foreground\n" +
+        "Restart=on-failure\n" +
+        "[Install]\nWantedBy=default.target\n"
+    );
   }
   ctl("daemon-reload");
   if (command === "service install") ctl("enable", unit);

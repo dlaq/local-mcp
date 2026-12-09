@@ -142,6 +142,33 @@ function findNewestGlobFile(rootDir, prefix, relParts = []) {
   return "";
 }
 
+function findNewestMatchingFile(rootDir, pattern) {
+  if (!rootDir || !existsSync(rootDir)) return "";
+  try {
+    const entries = readdirSync(rootDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && pattern.test(d.name))
+      .sort((a, b) => b.name.localeCompare(a.name));
+    if (entries.length > 0) {
+      return path.join(rootDir, entries[0].name);
+    }
+  } catch {}
+  return "";
+}
+
+function findLinuxAppImageCandidates(home, pattern) {
+  const dirs = [
+    path.join(home, "Applications"),
+    path.join(home, ".local", "bin"),
+    "/opt",
+  ];
+  const hits = [];
+  for (const dir of dirs) {
+    const hit = findNewestMatchingFile(dir, pattern);
+    if (hit) hits.push(hit);
+  }
+  return hits;
+}
+
 export function findBundledCodexCandidates({
   platform = PLATFORM,
   home = os.homedir(),
@@ -159,6 +186,16 @@ export function findBundledCodexCandidates({
     );
   } else if (platform === "darwin") {
     list.push("/Applications/Codex.app/Contents/Resources/codex", "/Applications/Codex.app/Contents/MacOS/codex");
+  } else {
+    list.push(
+      path.join(home, ".local", "bin", "codex"),
+      path.join(home, ".npm-global", "bin", "codex"),
+      "/opt/Codex/resources/codex",
+      "/opt/codex/resources/codex",
+      "/usr/local/bin/codex",
+      "/usr/bin/codex",
+      ...findLinuxAppImageCandidates(home, /^codex.*\.AppImage$/i)
+    );
   }
   return list.filter(Boolean);
 }
@@ -179,7 +216,12 @@ export function findBundledClaudeCandidates({
     if (macVm) list.push(macVm);
     list.push(path.join(home, ".claude", "local", "claude"));
   } else {
-    list.push(path.join(home, ".claude", "local", "claude"));
+    list.push(
+      path.join(home, ".claude", "local", "claude"),
+      path.join(home, ".local", "bin", "claude"),
+      "/usr/local/bin/claude",
+      "/usr/bin/claude"
+    );
   }
   return list.filter(Boolean);
 }
@@ -204,7 +246,11 @@ export function findBundledZCodeCandidates({
       "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
     ];
   }
-  return [path.join(home, ".zcode", "cli-shim", "entry.cjs")];
+  return [
+    path.join(home, ".zcode", "cli-shim", "entry.cjs"),
+    "/opt/ZCode/resources/glm/zcode.cjs",
+    "/opt/zcode/resources/glm/zcode.cjs",
+  ];
 }
 
 export function findBundledDshCandidates({
@@ -219,7 +265,13 @@ export function findBundledDshCandidates({
   if (platform === "darwin") {
     return ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"];
   }
-  return [];
+  return [
+    path.join(home, ".local", "bin", "dsh"),
+    "/opt/DeepSeek Harness/resources/runtime/cli/bin/dsh",
+    "/opt/deepseek-harness/resources/runtime/cli/bin/dsh",
+    "/usr/local/bin/dsh",
+    "/usr/bin/dsh",
+  ];
 }
 
 export function findBundledAppExecutable(engine, { platform = PLATFORM, home = os.homedir(), env = process.env } = {}) {
@@ -230,32 +282,73 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
       ? [findNewestGlobFile(path.join(progFiles, "WindowsApps"), "Claude_", ["app", "claude.exe"]), path.join(localAppData, "AnthropicClaude", "claude.exe")]
       : platform === "darwin"
       ? ["/Applications/Claude.app/Contents/MacOS/Claude"]
-      : [],
+      : [
+          "/usr/bin/claude-desktop",
+          "/usr/local/bin/claude-desktop",
+          "/opt/Claude/claude-desktop",
+          path.join(home, ".local", "bin", "claude-desktop"),
+          ...findLinuxAppImageCandidates(home, /^claude.*\.AppImage$/i),
+        ],
     workbuddy: platform === "win32"
       ? [path.join(progFiles, "WorkBuddy", "WorkBuddy.exe"), path.join(localAppData, "Programs", "WorkBuddy", "WorkBuddy.exe")]
       : platform === "darwin"
       ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"]
-      : [],
+      : [
+          "/usr/bin/workbuddy",
+          "/usr/local/bin/workbuddy",
+          "/opt/WorkBuddy/workbuddy",
+          path.join(home, ".local", "bin", "workbuddy"),
+          ...findLinuxAppImageCandidates(home, /^(?:workbuddy|codebuddy).*\.AppImage$/i),
+        ],
     zcode: platform === "win32"
       ? [path.join(progFiles, "ZCode", "ZCode.exe"), path.join(localAppData, "Programs", "ZCode", "ZCode.exe")]
       : platform === "darwin"
       ? ["/Applications/ZCode.app/Contents/MacOS/ZCode"]
-      : [],
+      : [
+          "/usr/bin/zcode",
+          "/usr/local/bin/zcode",
+          "/opt/ZCode/zcode",
+          "/opt/zcode/zcode",
+          path.join(home, ".local", "bin", "zcode"),
+          ...findLinuxAppImageCandidates(home, /^zcode.*\.AppImage$/i),
+        ],
     cursor: platform === "win32"
       ? [path.join(localAppData, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"), path.join(localAppData, "Programs", "cursor", "Cursor.exe"), path.join(progFiles, "Cursor", "Cursor.exe")]
       : platform === "darwin"
       ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "/Applications/Cursor.app/Contents/MacOS/Cursor"]
-      : [],
+      : [
+          "/usr/bin/cursor",
+          "/usr/local/bin/cursor",
+          "/opt/Cursor/cursor",
+          "/opt/cursor/cursor",
+          "/usr/share/cursor/bin/cursor",
+          path.join(home, ".local", "bin", "cursor"),
+          ...findLinuxAppImageCandidates(home, /^cursor.*\.AppImage$/i),
+        ],
     windsurf: platform === "win32"
       ? [path.join(localAppData, "Programs", "Windsurf", "resources", "app", "bin", "windsurf.cmd"), path.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"), path.join(progFiles, "Windsurf", "Windsurf.exe")]
       : platform === "darwin"
       ? ["/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf", "/Applications/Windsurf.app/Contents/MacOS/Windsurf"]
-      : [],
+      : [
+          "/usr/bin/windsurf",
+          "/usr/local/bin/windsurf",
+          "/opt/Windsurf/windsurf",
+          "/usr/share/windsurf/bin/windsurf",
+          path.join(home, ".local", "bin", "windsurf"),
+          ...findLinuxAppImageCandidates(home, /^windsurf.*\.AppImage$/i),
+        ],
     opencode: platform === "win32"
       ? [path.join(localAppData, "Programs", "OpenCode", "OpenCode.exe")]
       : platform === "darwin"
       ? ["/Applications/OpenCode.app/Contents/Resources/bin/opencode", "/Applications/OpenCode.app/Contents/MacOS/OpenCode"]
-      : [],
+      : [
+          "/usr/bin/opencode",
+          "/usr/local/bin/opencode",
+          "/opt/OpenCode/opencode",
+          path.join(home, ".local", "bin", "opencode"),
+          path.join(home, ".opencode", "bin", "opencode"),
+          ...findLinuxAppImageCandidates(home, /^opencode.*\.AppImage$/i),
+        ],
   };
   for (const p of map[engine] || []) {
     if (p && existsSync(p)) return p;

@@ -4,34 +4,43 @@ import App from "./App.jsx";
 import "./styles.css";
 
 const desktopApi = typeof window !== "undefined" ? window.mcpDesktop : null;
-const RELEASE_URL = "https://github.com/ssesweb/local-mcp/releases/latest";
+const RELEASE_URL = "https://github.com/dlaq/local-mcp/releases/latest";
 
-function detectIsMac() {
-  if (desktopApi?.platform) return desktopApi.platform === "darwin";
+function detectPlatform() {
+  if (desktopApi?.platform) return desktopApi.platform;
   if (typeof navigator !== "undefined") {
-    return /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "");
+    const ua = navigator.platform || navigator.userAgent || "";
+    if (/Mac|Darwin/i.test(ua)) return "darwin";
+    if (/Linux|X11/i.test(ua)) return "linux";
   }
-  return false;
+  return "win32";
 }
 
-function defaultCliRepairCmd(isMac) {
-  if (isMac) {
-    return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+function detectIsMac() {
+  return detectPlatform() === "darwin";
+}
+
+function defaultCliRepairCmd(platform) {
+  if (platform === "darwin") {
+    return 'curl -fSL "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
   }
-  return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+  if (platform === "linux") {
+    return "curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash";
+  }
+  return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
 }
 
 class DesktopErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    const isMac = detectIsMac();
+    const platform = detectPlatform();
     this.state = {
       error: null,
       report: "",
       agentPrompt: "",
-      cliRepairCmd: defaultCliRepairCmd(isMac),
+      cliRepairCmd: defaultCliRepairCmd(platform),
       releaseUrl: RELEASE_URL,
-      platform: isMac ? "darwin" : "win32",
+      platform,
       statusTip: "",
       busy: false,
     };

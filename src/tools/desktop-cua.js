@@ -56,10 +56,13 @@ const ALLOWED_ACT_TOOLS = new Set([
 export function resolveCuaDriverBinary({ binDir = process.env.LOCAL_MCP_BIN_DIR || "" } = {}) {
   const exeName = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
   const explicit = String(process.env.LOCAL_MCP_CUA_DRIVER_BIN || "").trim();
+  const appDir = String(process.env.APPDIR || "").trim();
   const candidates = [
     explicit,
     binDir ? path.join(binDir, exeName) : "",
     process.resourcesPath ? path.join(process.resourcesPath, "bin", exeName) : "",
+    appDir ? path.join(appDir, "resources", "bin", exeName) : "",
+    appDir ? path.join(appDir, "usr", "lib", "local-mcp", "resources", "bin", exeName) : "",
     path.join(PROJECT_ROOT, "bin", exeName),
     path.join(PROJECT_ROOT, "bin", "cua-cache", "extracted", exeName),
     path.join(os.homedir(), ".local", "bin", exeName),
@@ -71,6 +74,10 @@ export function resolveCuaDriverBinary({ binDir = process.env.LOCAL_MCP_BIN_DIR 
       : "",
     process.platform === "darwin" ? "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" : "",
     process.platform === "darwin" ? "/Applications/LocalMCP.app/Contents/Resources/bin/cua-driver" : "",
+    process.platform === "linux" ? "/opt/LocalMCP/resources/bin/cua-driver" : "",
+    process.platform === "linux" ? "/usr/lib/local-mcp/resources/bin/cua-driver" : "",
+    process.platform === "linux" ? "/usr/local/bin/cua-driver" : "",
+    process.platform === "linux" ? "/usr/bin/cua-driver" : "",
   ].filter(Boolean);
 
   for (const candidate of candidates) {

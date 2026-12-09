@@ -25,11 +25,14 @@ const {
   ejectMountedLocalMcpDmgs,
   isRunningFromMacDmgVolume,
   isSafeIdleWindow,
+  launchLinuxSilentInstaller,
+  launchLinuxUninstallScript,
   launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
   launchMacUninstallScript,
   launchWindowsSilentInstaller,
   launchWindowsUninstallScript,
+  resolveLinuxAppImagePath,
   resolveMacAppBundlePath,
   resolveMacDmgVolumePath,
   tryBootHotOverride,
@@ -55,9 +58,35 @@ const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
 const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
 const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 
-// Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
+function shouldDisableLinuxSandbox() {
+  if (process.platform !== "linux") return false;
+  if (process.env.LOCAL_MCP_FORCE_SANDBOX === "1") return false;
+  if (process.env.LOCAL_MCP_NO_SANDBOX === "1" || process.env.APPIMAGE) return true;
+  try {
+    const restricted = fs.readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim();
+    if (restricted === "1") {
+      const sandboxBin = path.join(path.dirname(process.execPath), "chrome-sandbox");
+      try {
+        const st = fs.statSync(sandboxBin);
+        const hasSuidRoot = st.uid === 0 && (st.mode & 0o4000) !== 0;
+        if (!hasSuidRoot) return true;
+      } catch {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+// Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp / ~/.config/local-mcp).
+if (shouldDisableLinuxSandbox()) {
+  app.commandLine.appendSwitch("no-sandbox");
+}
 app.disableHardwareAcceleration();
 app.setName(APP_DISPLAY_NAME);
+if (process.platform === "linux" && typeof app.setDesktopName === "function") {
+  app.setDesktopName("local-mcp.desktop");
+}
 const FIXED_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
 app.setPath("userData", FIXED_USER_DATA_DIR);
 if (process.platform === "win32") {
@@ -704,17 +733,20 @@ class McpDesktopApplication {
 
   buildCliRepairCommand() {
     if (process.platform === "darwin") {
-      return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+      return 'curl -fSL "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
     }
     if (process.platform === "win32") {
-      return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+      return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+    }
+    if (process.platform === "linux") {
+      return "curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash";
     }
     return "npx -y localmcp-cli@latest --ui";
   }
 
   buildRecoveryContext(reason = "") {
     const report = this.buildDiagnosticReport(reason);
-    const releaseUrl = "https://github.com/ssesweb/local-mcp/releases/latest";
+    const releaseUrl = "https://github.com/dlaq/local-mcp/releases/latest";
     const cliRepairCmd = this.buildCliRepairCommand();
     const agentPrompt = [
       "LocalMCP 桌面客户端进入了崩溃恢复页，请帮我排查并修复（优先尝试在线更新或覆盖安装最新版，保留原有配置与密钥）：",
@@ -986,6 +1018,37 @@ async function doOpenDir(){
   }
 
   applyAutoLaunchSetting(launchAtStartup, silentStartup) {
+    if (process.platform === "linux") {
+      try {
+        const os = require("node:os");
+        const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+        const autostartDir = path.join(configHome, "autostart");
+        const desktopFile = path.join(autostartDir, "local-mcp.desktop");
+        if (!launchAtStartup) {
+          fs.rmSync(desktopFile, { force: true });
+          return;
+        }
+        const execTarget = resolveLinuxAppImagePath() || process.execPath;
+        const quotedExec = /\s/.test(execTarget) ? `"${execTarget.replace(/"/g, '\\"')}"` : execTarget;
+        const execCmd = silentStartup ? `${quotedExec} --silent` : quotedExec;
+        const content = [
+          "[Desktop Entry]",
+          "Type=Application",
+          "Version=1.0",
+          "Name=LocalMCP",
+          `Name[zh_CN]=${APP_DISPLAY_NAME}`,
+          "Comment=LocalMCP Desktop Client",
+          `Exec=${execCmd}`,
+          "Icon=local-mcp",
+          "Terminal=false",
+          "StartupNotify=false",
+          "X-GNOME-Autostart-enabled=true",
+        ].join("\n") + "\n";
+        fs.mkdirSync(autostartDir, { recursive: true });
+        fs.writeFileSync(desktopFile, content, "utf8");
+      } catch {}
+      return;
+    }
     try {
       app.setLoginItemSettings({
         openAtLogin: Boolean(launchAtStartup),
@@ -1194,6 +1257,22 @@ async function doOpenDir(){
               return { ok: true, launchedInstaller: true, silent: true };
             }
           }
+          if (process.platform === "linux" && (prep.ext === ".appimage" || prep.ext === ".deb")) {
+            const appImagePath = resolveLinuxAppImagePath();
+            if (prep.ext === ".deb" || appImagePath) {
+              launchLinuxSilentInstaller({
+                installerPath: prep.installerPath,
+                currentPid: process.pid,
+                appImagePath,
+                relaunchArgs,
+              });
+              setTimeout(() => {
+                this.quitting = true;
+                app.quit();
+              }, 350);
+              return { ok: true, launchedInstaller: true, silent: true };
+            }
+          }
           await shell.openPath(prep.installerPath);
           return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };
         }
@@ -1246,6 +1325,13 @@ async function doOpenDir(){
             launchMacUninstallScript({
               currentPid: process.pid,
               appBundlePath,
+              dataDir: this.runtimePaths.dataDir,
+              purgeAllData,
+            });
+          } else if (process.platform === "linux") {
+            launchLinuxUninstallScript({
+              currentPid: process.pid,
+              appImagePath: resolveLinuxAppImagePath(),
               dataDir: this.runtimePaths.dataDir,
               purgeAllData,
             });
@@ -1342,7 +1428,9 @@ async function doOpenDir(){
               const hasDirectInstaller = Boolean(
                 dlUrl &&
                   trustedHostRe.test(dlUrl) &&
-                  [".exe", ".dmg", ".zip", ".msi"].includes(path.extname(new URL(dlUrl).pathname).toLowerCase())
+                  [".exe", ".dmg", ".zip", ".msi", ".deb", ".appimage"].includes(
+                    path.extname(new URL(dlUrl).pathname).toLowerCase()
+                  )
               );
               if (!hasDirectInstaller) {
                 throw new Error(`增量更新包下载失败 (${hotRes.reason || "network_error"})，请稍后重试`);
@@ -1386,6 +1474,22 @@ async function doOpenDir(){
                 zipPath: prep.installerPath,
                 currentPid: process.pid,
                 appBundlePath,
+                relaunchArgs,
+              });
+              setTimeout(() => {
+                this.quitting = true;
+                app.quit();
+              }, 350);
+              return { ok: true, launchedInstaller: true, silent: true, installerPath: prep.installerPath };
+            }
+          }
+          if (process.platform === "linux" && (prep.ext === ".appimage" || prep.ext === ".deb")) {
+            const appImagePath = resolveLinuxAppImagePath();
+            if (prep.ext === ".deb" || appImagePath) {
+              launchLinuxSilentInstaller({
+                installerPath: prep.installerPath,
+                currentPid: process.pid,
+                appImagePath,
                 relaunchArgs,
               });
               setTimeout(() => {

@@ -361,10 +361,11 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
   fs.cpSync(electronDist, targetDir, { recursive: true });
   const rawElectronExe = path.join(targetDir, "electron.exe");
 
+  const winNumericVersion = String(PKG_VERSION).replace(/-.*$/, "");
   await rcedit(rawElectronExe, {
     icon: icoPath,
-    "file-version": `${PKG_VERSION}.0`,
-    "product-version": `${PKG_VERSION}.0`,
+    "file-version": `${winNumericVersion}.0`,
+    "product-version": `${winNumericVersion}.0`,
     "version-string": {
       CompanyName: "Tong Li (ssesweb)",
       FileDescription: `${DISPLAY_NAME} (${ASCII_NAME})`,

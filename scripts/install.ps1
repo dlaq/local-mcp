@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Repo = 'ssesweb/local-mcp'
+$Repo = 'dlaq/local-mcp'
 $ReleaseBase = "https://github.com/$Repo/releases/latest/download"
 $MsiName = 'LocalMCP-win-x64.msi'
 $MsiUrl = "$ReleaseBase/$MsiName"

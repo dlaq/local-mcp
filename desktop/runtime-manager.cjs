@@ -41,9 +41,9 @@ const {
 const execFileAsync = promisify(execFile);
 
 const UPDATE_SOURCES = [
-  "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
-  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
-  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
+  "https://api.github.com/repos/dlaq/local-mcp/releases/latest",
+  "https://raw.githubusercontent.com/dlaq/local-mcp/main/version.json",
+  "https://cdn.jsdelivr.net/gh/dlaq/local-mcp@main/version.json",
 ];
 
 const COMMUNITY_QQ_GROUP = "801123215";
@@ -185,7 +185,7 @@ class RuntimeManager extends EventEmitter {
       expectedBytes: 0,
       notes: [],
       notesI18n: {},
-      releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
+      releasePage: "https://github.com/dlaq/local-mcp/releases/latest",
       downloadUrl: "",
       patchUrl: "",
       patchManifestUrl: "",
@@ -304,9 +304,15 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  pickPlatformDownloadUrl(downloads, fallbackPage) {
+  pickPlatformDownloadUrl(downloads, fallbackPage, { platform = process.platform, env = process.env } = {}) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
-    if (process.platform === "darwin") return downloads.macZip || downloads.macDmg || fallbackPage;
+    if (platform === "darwin") return downloads.macZip || downloads.macDmg || fallbackPage;
+    if (platform === "linux") {
+      if (env?.APPIMAGE) {
+        return downloads.linuxAppImage || downloads.linuxDeb || fallbackPage;
+      }
+      return downloads.linuxDeb || downloads.linuxAppImage || fallbackPage;
+    }
     if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || fallbackPage;
     return downloads.winSetup || downloads.winPortable || fallbackPage;
   }
@@ -330,7 +336,7 @@ class RuntimeManager extends EventEmitter {
       let latestVersion = "";
       let notes = [];
       let notesI18n = {};
-      let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
+      let releasePage = "https://github.com/dlaq/local-mcp/releases/latest";
       let downloadUrl = releasePage;
       let patchUrl = "";
       let patchManifestUrl = "";
@@ -351,10 +357,10 @@ class RuntimeManager extends EventEmitter {
         downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
         patchUrl =
           data.downloads?.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl =
           data.downloads?.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
         hasManifestDownloads = Boolean(data.downloads);
       } else if (data?.tag_name) {
         sourceKind = "github_release";
@@ -373,6 +379,8 @@ class RuntimeManager extends EventEmitter {
             else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
             else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
+            else if (name.endsWith("-linux-amd64.deb")) assetDownloads.linuxDeb = dl;
+            else if (name.endsWith("-linux-x64.AppImage")) assetDownloads.linuxAppImage = dl;
             else if (name.endsWith("-app-patch.zip")) assetDownloads.patch = dl;
             else if (name === "patch-manifest.json") assetDownloads.patchManifest = dl;
           }
@@ -380,10 +388,10 @@ class RuntimeManager extends EventEmitter {
         downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
         patchUrl =
           assetDownloads.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl =
           assetDownloads.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
 
       if (!latestVersion) {
@@ -529,8 +537,8 @@ class RuntimeManager extends EventEmitter {
 
   getTrustedReleaseHostRegex() {
     return this.allowLoopbackPatchForTests
-      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
-      : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/dlaq\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
+      : /^https:\/\/(github\.com\/dlaq\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
   }
 
   async fetchContentLengthHead(url, timeoutMs = 3500) {
@@ -596,7 +604,7 @@ class RuntimeManager extends EventEmitter {
     const dirs = Array.isArray(scanDirs)
       ? Array.from(new Set(scanDirs.filter(Boolean)))
       : Array.from(new Set([this.downloadsDir, os.tmpdir()].filter(Boolean)));
-    const installerRe = /^LocalMCP-.*(?:\.msi|\.exe|\.dmg|-portable\.zip|-mac-arm64\.zip)$/i;
+    const installerRe = /^LocalMCP-.*(?:\.msi|\.exe|\.dmg|\.deb|\.AppImage|-portable\.zip|-mac-arm64\.zip)$/i;
     const versionRe = /^LocalMCP-v?(\d+\.\d+\.\d+)(?:-|\.)/i;
     const removed = [];
     const kept = [];
@@ -836,7 +844,7 @@ class RuntimeManager extends EventEmitter {
     const baseName =
       path.basename(parsed.pathname) || `LocalMCP-${this.updateInfo.latestVersion || "latest"}-setup.exe`;
     const ext = path.extname(baseName).toLowerCase();
-    if (![".exe", ".dmg", ".zip", ".msi"].includes(ext)) {
+    if (![".exe", ".dmg", ".zip", ".msi", ".deb", ".appimage"].includes(ext)) {
       throw new Error("当前更新链接为网页地址，请在浏览器打开下载");
     }
 
@@ -1249,6 +1257,8 @@ class RuntimeManager extends EventEmitter {
       path.join(this.rootDir, ".bin", `cloudflared${ext}`),
       process.platform === "darwin" ? "/opt/homebrew/bin/cloudflared" : "",
       process.platform === "darwin" ? "/usr/local/bin/cloudflared" : "",
+      process.platform === "linux" ? "/usr/local/bin/cloudflared" : "",
+      process.platform === "linux" ? "/usr/bin/cloudflared" : "",
     ];
     for (const c of candidates) {
       if (c && fs.existsSync(c)) return c;

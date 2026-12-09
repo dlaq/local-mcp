@@ -63,6 +63,84 @@ function resolvePosixShellBinary() {
   return { bin: "sh", shell: "sh" };
 }
 
+async function captureLinuxScreenshot(outFile) {
+  const hasDisplay = Boolean(process.env.WAYLAND_DISPLAY || process.env.DISPLAY);
+  const env = childEnvironment();
+  const candidates = [];
+  if (process.env.WAYLAND_DISPLAY) {
+    candidates.push(
+      ["grim", [outFile]],
+      ["gnome-screenshot", ["-f", outFile]],
+      ["spectacle", ["-b", "-n", "-o", outFile]]
+    );
+  }
+  candidates.push(
+    ["gnome-screenshot", ["-f", outFile]],
+    ["scrot", [outFile]],
+    ["import", ["-window", "root", outFile]],
+    ["xfce4-screenshooter", ["-f", "-s", outFile]]
+  );
+
+  const seen = new Set();
+  const errors = [];
+  for (const [bin, args] of candidates) {
+    const key = `${bin}:${args.join(" ")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      await execFileAsync(bin, args, { timeout: 15000, env });
+      if (existsSync(outFile)) {
+        return bin;
+      }
+    } catch (err) {
+      if (err?.code !== "ENOENT") {
+        errors.push(`${bin}: ${err?.stderr?.trim() || err?.message || err}`);
+      }
+    }
+  }
+  if (!hasDisplay) {
+    throw new Error("Screenshot capture requires an active Wayland/X11 desktop session (DISPLAY or WAYLAND_DISPLAY is not set).");
+  }
+  const detail = errors.length > 0 ? ` Errors: ${errors.join("; ")}` : "";
+  throw new Error(
+    `No Linux screenshot tool succeeded. On Ubuntu 24.04 install gnome-screenshot, grim (Wayland), or scrot (X11).${detail}`
+  );
+}
+
+function openLinuxTarget(resolvedTarget) {
+  return new Promise((resolve, reject) => {
+    if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      reject(new Error("Cannot open target on headless Linux (DISPLAY / WAYLAND_DISPLAY not set)."));
+      return;
+    }
+    const child = spawn("xdg-open", [resolvedTarget], {
+      detached: true,
+      stdio: "ignore",
+      env: childEnvironment(),
+    });
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.unref();
+      resolve();
+    }, 300);
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("exit", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0 || code === null) resolve();
+      else reject(new Error(`xdg-open exited with code ${code}`));
+    });
+  });
+}
+
 function killSpawnedTree(child, platform) {
   const pid = child?.pid;
   if (!pid) return;
@@ -455,6 +533,8 @@ $bitmap.Dispose()
             if (capRes.exitCode !== 0) {
               throw new Error(capRes.stderr.text || "Screenshot PowerShell script failed.");
             }
+          } else if (config.state.platform === "linux") {
+            await captureLinuxScreenshot(outFile);
           } else {
             throw new Error(`Screenshot capture is not supported on ${config.state.platform}.`);
           }
@@ -508,6 +588,8 @@ $bitmap.Dispose()
           if (openRes.exitCode !== 0) {
             throw new Error(openRes.stderr.text || "Failed to open target.");
           }
+        } else if (config.state.platform === "linux") {
+          await openLinuxTarget(resolvedTarget);
         } else {
           await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000 });
         }

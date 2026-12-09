@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { pickLocalizedNotes } from "../ui/copy.js";
 
 const DEFAULT_UPDATE_SOURCES = [
-  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
-  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
-  "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
+  "https://cdn.jsdelivr.net/gh/dlaq/local-mcp@main/version.json",
+  "https://raw.githubusercontent.com/dlaq/local-mcp/main/version.json",
+  "https://api.github.com/repos/dlaq/local-mcp/releases/latest",
 ];
 
 function parseReleaseBodyNotes(rawBody) {
@@ -85,7 +85,7 @@ export async function checkRemoteVersion(currentVersion, { sources = DEFAULT_UPD
       let latestVersion = "";
       let notes = [];
       let notesI18n = {};
-      let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
+      let releasePage = "https://github.com/dlaq/local-mcp/releases/latest";
       let patchUrl = "";
       let patchManifestUrl = "";
 
@@ -102,10 +102,10 @@ export async function checkRemoteVersion(currentVersion, { sources = DEFAULT_UPD
         releasePage = data.releasePage || releasePage;
         patchUrl =
           data.downloads?.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl =
           data.downloads?.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       } else if (data?.tag_name) {
         latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
         const parsed = parseReleaseBodyNotes(data.body);
@@ -117,8 +117,8 @@ export async function checkRemoteVersion(currentVersion, { sources = DEFAULT_UPD
           : null;
         patchUrl =
           String(patchAsset?.browser_download_url || "") ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+          `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
+        patchManifestUrl = `https://github.com/dlaq/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
 
       if (!latestVersion) continue;

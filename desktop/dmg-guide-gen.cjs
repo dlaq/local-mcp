@@ -214,7 +214,7 @@ function createMacDmgBackgroundPng({ width = 540, height = 380 } = {}) {
 }
 
 const INSTALL_CMD =
-  'APP=$(ls -td /Volumes/*/LocalMCP.app /Volumes/*/本地智控.app 2>/dev/null | head -n 1); if [ -n "$APP" ]; then VOL="$(dirname "$APP")"; rm -rf "/Applications/LocalMCP.app" "/Applications/本地智控.app" && ditto "$APP" "/Applications/LocalMCP.app" && xattr -cr "/Applications/LocalMCP.app" && hdiutil detach "$VOL" -quiet; else curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash; fi; open "/Applications/LocalMCP.app"';
+  'APP=$(ls -td /Volumes/*/LocalMCP.app /Volumes/*/本地智控.app 2>/dev/null | head -n 1); if [ -n "$APP" ]; then VOL="$(dirname "$APP")"; rm -rf "/Applications/LocalMCP.app" "/Applications/本地智控.app" && ditto "$APP" "/Applications/LocalMCP.app" && xattr -cr "/Applications/LocalMCP.app" && hdiutil detach "$VOL" -quiet; else curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash; fi; open "/Applications/LocalMCP.app"';
 
 const REPAIR_CMD =
   'if [ -d "/Applications/本地智控.app" ] && [ ! -d "/Applications/LocalMCP.app" ]; then mv "/Applications/本地智控.app" "/Applications/LocalMCP.app"; fi; xattr -cr "/Applications/LocalMCP.app" && open "/Applications/LocalMCP.app"';
@@ -460,7 +460,7 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
 
     <footer class="foot">
       <span>LocalMCP ${verBadge}</span>
-      <a href="https://github.com/ssesweb/local-mcp/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="releasesLabel">${escapeHtml(i18n.zh.releasesLabel)}</a>
+      <a href="https://github.com/dlaq/local-mcp/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="releasesLabel">${escapeHtml(i18n.zh.releasesLabel)}</a>
     </footer>
   </main>
 

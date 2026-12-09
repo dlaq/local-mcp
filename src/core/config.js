@@ -55,6 +55,7 @@ export function childEnvironment() {
 export function platformLabel(platform = process.platform) {
   if (platform === "darwin") return "macOS";
   if (platform === "win32") return "Windows";
+  if (platform === "linux") return "Linux";
   return platform;
 }
 

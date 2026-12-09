@@ -7,10 +7,10 @@
 <p>ログイン不要トンネル · Everything / Spotlight ミリ秒検索 · Cua 背景デスクトップ操作 · スマホ対応リモコン · 内蔵スキルパック</p>
 
 <p>
-  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
+  <a href="https://github.com/dlaq/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
   <img src="badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
-  <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/dlaq/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/dlaq/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
 </p>
 
@@ -19,7 +19,7 @@
 </p>
 
 <p>
-  <a href="#ダウンロード">ダウンロード</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
+  <a href="#ダウンロード">ダウンロード</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/dlaq/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/dlaq/local-mcp/issues">不具合報告</a>
 </p>
 
 </div>
@@ -48,24 +48,26 @@
 
 | OS | 種類 | 直接ダウンロード（常に最新版） |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（MSI サイレント更新対応） | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
-| Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| Windows x64 | インストーラー版（MSI サイレント更新対応） | [LocalMCP-win-x64.msi](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
+| Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
+| Ubuntu 24.04 / Debian x64 | DEB パッケージ（AppArmor・トレイ対応） | [LocalMCP-linux-amd64.deb](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-amd64.deb) |
+| Linux x64 | ポータブル AppImage | [LocalMCP-linux-x64.AppImage](https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-linux-x64.AppImage) |
 
 > macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択するか、下のワンライン導入コマンドをご利用ください（隔離属性を自動解除します）。
 >
-> 過去バージョンおよび `SHA256SUMS.txt` は [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) をご確認ください。
+> 過去バージョンおよび `SHA256SUMS.txt` は [GitHub Releases](https://github.com/dlaq/local-mcp/releases/latest) をご確認ください。
 
 #### ワンライン高速インストール（レジューム対応・SHA-256 検証・自動サイレント導入）
 
 ```powershell
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.ps1 | iex
 ```
 
 ```bash
-# macOS (Apple Silicon)
-curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
+# macOS (Apple Silicon) / Ubuntu 24.04 Linux (x64)
+curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash
 ```
 
 ### CLI 版

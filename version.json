@@ -1,7 +1,7 @@
 {
   "version": "0.1.19",
   "releasedAt": "2026-12-09",
-  "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
+  "releasePage": "https://github.com/dlaq/local-mcp/releases/latest",
   "notes": [
     "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
     "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
@@ -21,11 +21,13 @@
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-LocalMCP-0.1.19-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.dmg"
+    "patch": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/patch-LocalMCP-0.1.19-app-patch.zip",
+    "patchManifest": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/patch-manifest.json",
+    "winSetup": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64.msi",
+    "winPortable": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64-portable.zip",
+    "macZip": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.zip",
+    "macDmg": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.dmg",
+    "linuxDeb": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-linux-amd64.deb",
+    "linuxAppImage": "https://github.com/dlaq/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-linux-x64.AppImage"
   }
 }

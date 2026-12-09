@@ -3315,7 +3315,7 @@ export default function App() {
                               title={dCopy.settings.githubRepoTitle}
                               onClick={() =>
                                 api.invoke("openExternalUrl", {
-                                  url: "https://github.com/ssesweb/local-mcp",
+                                  url: "https://github.com/dlaq/local-mcp",
                                 })
                               }
                             >

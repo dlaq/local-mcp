@@ -6,14 +6,15 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export function buildReleaseNotesMarkdown({
   tagName,
-  repoUrl = "https://github.com/ssesweb/local-mcp",
+  repoUrl = "https://github.com/dlaq/local-mcp",
   versionMeta = {},
   checksumLines = [],
 } = {}) {
-  const cleanRepo = String(repoUrl || "https://github.com/ssesweb/local-mcp")
+  const cleanRepo = String(repoUrl || "https://github.com/dlaq/local-mcp")
     .replace(/^git\+/, "")
     .replace(/\.git$/, "")
     .replace(/\/+$/, "");
+  const rawBase = cleanRepo.replace(/^https?:\/\/github\.com\//i, "https://raw.githubusercontent.com/");
   const tag = String(tagName || `v${versionMeta.version || "0.1.0"}`).trim();
   const ver = tag.replace(/^v/i, "");
   const dlBase = `${cleanRepo}/releases/download/${tag}`;
@@ -21,10 +22,14 @@ export function buildReleaseNotesMarkdown({
   const winMsiName = `LocalMCP-${ver}-win-x64.msi`;
   const macDmgName = `LocalMCP-${ver}-mac-arm64.dmg`;
   const winZipName = `LocalMCP-${ver}-win-x64-portable.zip`;
+  const linuxDebName = `LocalMCP-${ver}-linux-amd64.deb`;
+  const linuxAppImageName = `LocalMCP-${ver}-linux-x64.AppImage`;
 
   const winMsiUrl = `${dlBase}/${winMsiName}`;
   const macDmgUrl = `${dlBase}/${macDmgName}`;
   const winZipUrl = `${dlBase}/${winZipName}`;
+  const linuxDebUrl = `${dlBase}/${linuxDebName}`;
+  const linuxAppImageUrl = `${dlBase}/${linuxAppImageName}`;
 
   const zhNotes = Array.isArray(versionMeta?.notesI18n?.zh) && versionMeta.notesI18n.zh.length > 0
     ? versionMeta.notesI18n.zh
@@ -45,16 +50,18 @@ export function buildReleaseNotesMarkdown({
   lines.push("| :--- | :--- | :--- |");
   lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Win 10/11 (x64) 推荐 |`);
   lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon · 未签名若提示已损坏，用下方一行命令或 DMG 内安装助手 |`);
+  lines.push(`| **Ubuntu / Debian (x64)** | [**${linuxDebName}**](${linuxDebUrl}) | Ubuntu 24.04+ 推荐（含 AppArmor 配置与系统托盘依赖） |`);
+  lines.push(`| **Linux AppImage (x64)** | [**${linuxAppImageName}**](${linuxAppImageUrl}) | 通用便携版（赋予执行权限即运行） |`);
   lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | 绿色解压版 |`);
   lines.push("");
-  lines.push("**macOS 一行安装（推荐，自动解除「已损坏」拦截）**");
+  lines.push("**macOS / Ubuntu Linux 一行安装（自动 SHA-256 校验与静默安装）**");
   lines.push("```bash");
-  lines.push("curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash");
+  lines.push(`curl -fsSL ${rawBase}/main/scripts/install.sh | bash`);
   lines.push("```");
   lines.push("");
   lines.push("**Windows 一行安装 (PowerShell)**");
   lines.push("```powershell");
-  lines.push("irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex");
+  lines.push(`irm ${rawBase}/main/scripts/install.ps1 | iex`);
   lines.push("```");
   lines.push("");
 
@@ -138,7 +145,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     : [];
   const md = buildReleaseNotesMarkdown({
     tagName,
-    repoUrl: pkg.repository?.url || "https://github.com/ssesweb/local-mcp",
+    repoUrl: pkg.repository?.url || "https://github.com/dlaq/local-mcp",
     versionMeta: vj,
     checksumLines,
   });

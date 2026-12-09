@@ -9,11 +9,11 @@
   "description": "LocalMCP (本地智控) - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ssesweb/local-mcp.git"
+    "url": "https://github.com/dlaq/local-mcp.git"
   },
-  "homepage": "https://github.com/ssesweb/local-mcp#readme",
+  "homepage": "https://github.com/dlaq/local-mcp#readme",
   "bugs": {
-    "url": "https://github.com/ssesweb/local-mcp/issues"
+    "url": "https://github.com/dlaq/local-mcp/issues"
   },
   "keywords": [
     "mcp",
@@ -33,6 +33,7 @@
     "desktop:smoke": "electron desktop/main.cjs --smoke-test",
     "desktop:release": "node desktop/build-release.cjs",
     "desktop:release-mac": "node desktop/build-release-mac.cjs",
+    "desktop:release-linux": "node desktop/build-release-linux.cjs",
     "pack:npm": "node scripts/pack-npm.js",
     "test": "node --test scripts/backend.test.js scripts/cli.test.js",
     "smoke": "node --test --test-name-pattern=desktop scripts/backend.test.js",

@@ -70,6 +70,29 @@ export async function manage(command, t) {
     console.log(uiUrl + "\n\n" + renderQrTerminal(uiUrl));
   } else console.log(command === "url" ? instance.url : t("Running", "运行中") + " PID " + instance.pid + " " + instance.url);
 }
+async function cleanupStaleUnixSocket(socketPath) {
+  if (process.platform === "win32" || !socketPath || !fs.existsSync(socketPath)) return;
+  const alive = await new Promise((resolve) => {
+    const probe = net.createConnection({ path: socketPath });
+    const timer = setTimeout(() => {
+      probe.destroy();
+      resolve(false);
+    }, 500);
+    probe.once("connect", () => {
+      clearTimeout(timer);
+      probe.end();
+      resolve(true);
+    });
+    probe.once("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+  if (!alive) {
+    try { fs.rmSync(socketPath, { force: true }); } catch {}
+  }
+}
+
 export async function start(config, lang, t) {
   if (!["read", "write", "full"].includes(config.mode) || !TUNNEL_PROVIDERS.includes(config.tunnel) ||
       !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
@@ -93,6 +116,7 @@ export async function start(config, lang, t) {
   const socket = process.platform === "win32"
     ? "\\\\.\\pipe\\localmcp-start-" + createHash("sha256").update(home).digest("hex")
     : file("cli-start.sock");
+  await cleanupStaleUnixSocket(socket);
   const lock = net.createServer(connection => connection.end());
   await new Promise((resolve, reject) => {
     lock.once("error", reject);
@@ -101,7 +125,12 @@ export async function start(config, lang, t) {
   try {
     if (await state()) throw Error(t("Already running", "已有实例运行中"));
     await runServer(config);
-  } finally { lock.close(); }
+  } finally {
+    lock.close();
+    if (process.platform !== "win32") {
+      try { fs.rmSync(socket, { force: true }); } catch {}
+    }
+  }
 }
 
 async function runServer(config) {
