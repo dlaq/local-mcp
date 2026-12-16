@@ -1172,6 +1172,10 @@ test("dual isolated real server.js instances auto-connect via directional direct
   assert.deepEqual(storeNet.lanAddresses, ["192.168.18.6:24892", "172.23.96.1:24892"]);
   const trNet = collectTransportNetworkCandidates({ directPort: 45123, networkInterfacesFn: fakeIfaces });
   assert.deepEqual(trNet.lanIps, ["192.168.18.6", "172.23.96.1"]);
+  if (collectStoreNetworkCandidates({ port: 1 }).lanAddresses.length === 0) {
+    t.skip("No routable LAN interface is available for the direct-peer integration test");
+    return;
+  }
 
   // 2. Public HTTPS HTTP-only fallback reports transportMode='relay' honestly (never 'direct')
   const tmpCfgDir = await temporary(t);
