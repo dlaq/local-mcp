@@ -485,11 +485,19 @@ test("dual real server instances route MCP tools, enforce target readonly & allo
   // Verify GET /api/peers remains on peersRouter (owner-only pairing API) while GET /api/ui/peers serves UI device selector
   const barePeersRes = await fetch(`${originA}/api/peers`, { headers: { "x-secret-key": secretA } });
   assert.equal(barePeersRes.status, 200);
-  const barePeersJson = await barePeersRes.json();
+  let barePeersJson = await barePeersRes.json();
   assert.equal(barePeersJson.self.hubId, deviceIdA);
   assert.equal(Array.isArray(barePeersJson.peers), true);
   const unauthBarePeers = await fetch(`${originA}/api/peers`);
   assert.equal(unauthBarePeers.status, 401);
+  let pairedPeer = barePeersJson.peers.find((peer) => peer.alias === "mac-b");
+  for (let attempt = 0; attempt < 50 && !pairedPeer?.online; attempt += 1) {
+    await delay(100);
+    const peersRes = await fetch(`${originA}/api/peers`, { headers: { "x-secret-key": secretA } });
+    barePeersJson = await peersRes.json();
+    pairedPeer = barePeersJson.peers.find((peer) => peer.alias === "mac-b");
+  }
+  assert.equal(pairedPeer?.online, true, "Remote peer should be online before exercising tool relay");
 
   const callMcpA = async (method, params = {}) => {
     const res = await fetch(`${originA}/mcp`, {
