@@ -145,7 +145,10 @@ test("real Electron --hot-relaunch --silent lifecycle with isolated LOCAL_MCP_DA
   try {
     await verifyPackagedHotRelaunchBootLifecycle({
       exePath: electronExe,
-      prefixArgs: [path.join(REPO_ROOT, "desktop", "main.cjs")],
+      prefixArgs: [
+        ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+        path.join(REPO_ROOT, "desktop", "main.cjs"),
+      ],
       expectedVersion: String(pkg.version || "").trim(),
       label: `dev-electron-${process.platform}`,
     });
