@@ -1,0 +1,58 @@
+name: Sync to Gitee
+
+on:
+  push:
+    branches:
+      - main
+      - assets
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-gitee
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Mirror branches and tags to Gitee
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Sync to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_USER: nadao
+          GITEE_REPO: nadao/local-mcp
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "GITEE_TOKEN secret is not set; skipping Gitee sync."
+            exit 1
+          fi
+
+          AUTH_HEADER=$(printf '%s:%s' "$GITEE_USER" "$GITEE_TOKEN" | base64 -w 0)
+          GITEE_URL="https://gitee.com/${GITEE_REPO}.git"
+
+          git fetch origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch origin +refs/heads/assets:refs/remotes/origin/assets || true
+          git fetch origin --tags --force || true
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$GITEE_URL" refs/remotes/origin/main:refs/heads/main
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" refs/remotes/origin/assets:refs/heads/assets
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" --tags
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          elif [ "$GITHUB_REF_NAME" = "assets" ]; then
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push --force "$GITEE_URL" "HEAD:refs/heads/assets"
+          else
+            git -c "http.extraHeader=Authorization: Basic ${AUTH_HEADER}" push "$GITEE_URL" "HEAD:refs/heads/${GITHUB_REF_NAME}"
+          fi

@@ -1,64 +1,219 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { getCuaClient, isCuaDriverAvailable } from "../tools/desktop-cua.js";
 
 const PLATFORM = os.platform();
 const WINDOW_CACHE_TTL_MS = 4000;
-const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|发送|提问|输入|对话|追问";
+const INPUT_ELEMENT_QUERY = "chat|prompt|message|ask|input|reply|composer|edit|textarea|document|stop|cancel|abort|steer|queue|send|submit|发送|提问|输入|对话|追问|停止|中止|取消|引导|插队";
+const DEFAULT_STOP_HOTKEYS = [["escape"]];
 
 export const DESKTOP_WINDOW_SPECS = Object.freeze({
   antigravity: {
     appPatterns: [/^antigravity$/i, /antigravity/i],
     titlePatterns: [/antigravity/i],
+    projectWindowed: true,
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   codex: {
     appPatterns: [/^codex$/i, /^chatgpt$/i, /openai\.codex/i],
     titlePatterns: [/\bcodex\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   claude: {
     appPatterns: [/^claude$/i],
     titlePatterns: [/\bclaude\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   cursor: {
-    appPatterns: [/^cursor$/i],
-    titlePatterns: [/\bcursor\b/i],
+    appPatterns: [/^cursor$/i, /^grok\s*build$/i],
+    titlePatterns: [/\bcursor\b/i, /\bgrok\s*build\b/i],
+    projectWindowed: true,
+    unifiedAgentsWindowPatterns: [/\b(?:grok\s*build|cursor)\s+agents\b/i],
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   windsurf: {
     appPatterns: [/^windsurf$/i],
     titlePatterns: [/\bwindsurf\b/i],
+    projectWindowed: true,
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   zcode: {
     appPatterns: [/^zcode$/i],
     titlePatterns: [/\bzcode\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   workbuddy: {
     appPatterns: [/^workbuddy$/i, /^codebuddy$/i],
     titlePatterns: [/workbuddy|codebuddy/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   dsh: {
     appPatterns: [/deepseek\s*harness/i, /^dsh$/i],
     titlePatterns: [/deepseek\s*harness/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   opencode: {
     appPatterns: [/^opencode$/i],
     titlePatterns: [/\bopencode\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [],
   },
   gemini: {
     appPatterns: [/^gemini$/i],
-    titlePatterns: [/\bgemini\b/i],
+    titlePatterns: [/^google gemini(?:\s*[-—|]|$)/i, /^gemini\s*[-—|]/i, /gemini\.google\.com/i],
+    allowBrowserTitleMatch: true,
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  accio: {
+    appPatterns: [/^accio$/i],
+    titlePatterns: [/\baccio\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
+  },
+  qoder: {
+    appPatterns: [/^qoder$/i],
+    titlePatterns: [/\bqoder\b/i],
+    projectWindowed: true,
+    chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
+  },
+  copaw: {
+    appPatterns: [/^copaw$/i],
+    titlePatterns: [/\bcopaw\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  "factory-droid": {
+    appPatterns: [/^factory(?:-desktop|\s+desktop)?$/i, /^droid$/i],
+    titlePatterns: [/\bfactory\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  openclaw: {
+    appPatterns: [/^openclaw$/i, /^moltbot$/i, /^clawdbot$/i],
+    titlePatterns: [/\b(?:openclaw|moltbot|clawdbot)\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  moonclaw: {
+    appPatterns: [/^moonclaw$/i, /^moonsuite$/i],
+    titlePatterns: [/\b(?:moonclaw|moonsuite)\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  autoclaw: {
+    appPatterns: [/^autoclaw$/i],
+    titlePatterns: [/(?:autoclaw|澳龙)/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  qclaw: {
+    appPatterns: [/^qclaw$/i],
+    titlePatterns: [/(?:qclaw|腾讯龙虾)/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  lobsterai: {
+    appPatterns: [/^lobsterai$/i],
+    titlePatterns: [/(?:lobsterai|有道龙虾)/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  easyclaw: {
+    appPatterns: [/^easyclaw$/i],
+    titlePatterns: [/\beasyclaw\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  maxclaw: {
+    appPatterns: [/^maxclaw$/i],
+    titlePatterns: [/\bmaxclaw\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  kimiclaw: {
+    appPatterns: [/^kimiclaw$/i],
+    titlePatterns: [/\bkimiclaw\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  arkclaw: {
+    appPatterns: [/^arkclaw$/i],
+    titlePatterns: [/\barkclaw\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [],
+  },
+  traecli: {
+    appPatterns: [/^trae(?:\s+solo)?(?:\s+cn)?$/i],
+    titlePatterns: [/\btrae(?:\s+solo)?(?:\s+cn)?\b/i],
+    projectWindowed: true,
+    chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
+  },
+  cherrystudio: {
+    appPatterns: [/^cherry\s*studio$/i],
+    titlePatterns: [/\bcherry\s*studio\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
+  },
+  grokbot: {
+    appPatterns: [/^grok\s*bot$/i],
+    titlePatterns: [/\bgrok\s*bot\b/i],
+    projectWindowed: false,
+    chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
+  },
+  kiro: {
+    appPatterns: [/^kiro$/i],
+    titlePatterns: [/\bkiro\b/i],
+    projectWindowed: true,
+    chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
 });
 
+const BROWSER_APP_RE = /^(?:google\s*chrome|chrome|msedge|microsoft\s*edge|edge|firefox|safari|arc|brave|opera|vivaldi)$/i;
+const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|grok\s*build|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)$/i;
+
+export function isBrowserAppWindow(win) {
+  const appName = String(win?.app_name || win?.app || "").trim();
+  return Boolean(appName && BROWSER_APP_RE.test(appName));
+}
+
 let cachedWindowsSnapshot = { at: 0, client: null, windows: [] };
+let inflightWindowsKey = null;
+let inflightWindowsPromise = null;
 
 function extractPayloadFromCuaResult(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -125,19 +280,134 @@ export async function listAllDesktopWindows({ cuaClient, force = false } = {}) {
   ) {
     return cachedWindowsSnapshot.windows;
   }
+  if (!force && inflightWindowsPromise && inflightWindowsKey === client) {
+    return await inflightWindowsPromise;
+  }
+  const run = (async () => {
+    try {
+      const raw = await client.callTool("list_windows", { on_screen_only: false }, 5000);
+      if (raw?.isError) return [];
+      const windows = parseWindowRecords(raw);
+      cachedWindowsSnapshot = { at: Date.now(), client, windows };
+      return windows;
+    } catch {
+      return [];
+    } finally {
+      if (inflightWindowsPromise === run) {
+        inflightWindowsPromise = null;
+        inflightWindowsKey = null;
+      }
+    }
+  })();
+  inflightWindowsKey = client;
+  inflightWindowsPromise = run;
+  return await run;
+}
+
+export function extractProjectBasename(cwd) {
+  const raw = String(cwd || "").trim();
+  if (!raw) return "";
   try {
-    const raw = await client.callTool("list_windows", { on_screen_only: false }, 5000);
-    if (raw?.isError) return [];
-    const windows = parseWindowRecords(raw);
-    cachedWindowsSnapshot = { at: Date.now(), client, windows };
-    return windows;
+    return path.basename(path.resolve(raw));
   } catch {
-    return [];
+    return path.basename(raw);
   }
 }
 
-export function matchDesktopWindow(engine, windows = []) {
-  const spec = DESKTOP_WINDOW_SPECS[String(engine || "").toLowerCase()];
+function windowMatchesProjectTitle(win, projectName) {
+  if (!projectName) return false;
+  const title = String(win?.title || "").trim();
+  if (!title) return false;
+  const escaped = projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tokenRe = new RegExp(`(?:^|[\\s\\-—|/:\\\\(\\[\\]])${escaped}(?:$|[\\s\\-—|/:\\\\)\\]\\]])`, "i");
+  if (tokenRe.test(title)) return true;
+  if (projectName.length >= 3 && title.toLowerCase().includes(projectName.toLowerCase())) return true;
+  return false;
+}
+
+export function launchProjectIdeWindow({ executable = "", cwd = "" } = {}) {
+  const exe = String(executable || "").trim();
+  const dir = String(cwd || "").trim();
+  if (!exe || !dir) return false;
+  try {
+    const useShell = PLATFORM === "win32" && /\.(?:cmd|bat)$/i.test(exe);
+    const child = spawn(exe, [path.resolve(dir)], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      ...(useShell ? { shell: true } : {}),
+    });
+    child.unref?.();
+    return Boolean(child?.pid || true);
+  } catch {
+    return false;
+  }
+}
+
+export function openDesktopDeepLink({ executable = "", deeplink = "" } = {}) {
+  const link = String(deeplink || "").trim();
+  if (!link || !/^[a-z][a-z0-9+.-]*:\/\//i.test(link)) return false;
+  const exe = String(executable || "").trim();
+  try {
+    if (PLATFORM === "darwin") {
+      const child = spawn("open", [link], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    if (PLATFORM === "win32") {
+      let guiExe = "";
+      if (exe && /\.exe$/i.test(exe) && existsSync(exe)) {
+        guiExe = exe;
+      } else if (exe && /\.(?:cmd|bat)$/i.test(exe)) {
+        const siblingCursor = path.resolve(path.dirname(exe), "..", "..", "..", "Cursor.exe");
+        const siblingGrok = path.resolve(path.dirname(exe), "..", "..", "..", "Grok Build.exe");
+        if (existsSync(siblingCursor)) guiExe = siblingCursor;
+        else if (existsSync(siblingGrok)) guiExe = siblingGrok;
+      }
+      if (guiExe) {
+        const child = spawn(guiExe, ["--open-url", "--", link], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref?.();
+        return Boolean(child?.pid || true);
+      }
+      const child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", link], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    if (exe && existsSync(exe)) {
+      const child = spawn(exe, ["--open-url", link], { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref?.();
+      return Boolean(child?.pid || true);
+    }
+    const child = spawn("xdg-open", [link], { detached: true, stdio: "ignore", windowsHide: true });
+    child.unref?.();
+    return Boolean(child?.pid || true);
+  } catch {
+    return false;
+  }
+}
+
+export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProjectWindow } = {}) {
+  const cleanEng = String(engine || "").toLowerCase().trim();
+  const escaped = cleanEng.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const spec =
+    DESKTOP_WINDOW_SPECS[cleanEng] ||
+    (cleanEng
+      ? {
+          appPatterns: [new RegExp(escaped, "i")],
+          titlePatterns: [new RegExp(`\\b${escaped}\\b`, "i")],
+          projectWindowed: false,
+          chatHotkeys: [],
+          newChatHotkeys: [],
+        }
+      : null);
   if (!spec || !Array.isArray(windows) || windows.length === 0) return null;
   const matches = windows.filter((w) => {
     const appName = String(w?.app_name || w?.app || "").trim();
@@ -145,12 +415,45 @@ export function matchDesktopWindow(engine, windows = []) {
     const bounds = w?.bounds || {};
     const area = (Number(bounds.width) || 0) * (Number(bounds.height) || 0);
     if (bounds.width !== undefined && area > 0 && area < 40_000) return false;
-    return (
-      spec.appPatterns.some((re) => re.test(appName)) ||
-      spec.titlePatterns.some((re) => re.test(title))
-    );
+    const appMatch = spec.appPatterns.some((re) => re.test(appName));
+    if (appMatch) return true;
+    if (IDE_OR_TERMINAL_APP_RE.test(appName)) return false;
+    if (BROWSER_APP_RE.test(appName) && !spec.allowBrowserTitleMatch) return false;
+    return spec.titlePatterns.some((re) => re.test(title));
   });
   if (matches.length === 0) return null;
+
+  const projectName = extractProjectBasename(cwd);
+  const enforceProject = strictProjectWindow !== undefined ? Boolean(strictProjectWindow) : Boolean(projectName && spec.projectWindowed);
+  if (projectName) {
+    const projectMatches = matches.filter((w) => windowMatchesProjectTitle(w, projectName));
+    if (projectMatches.length > 0) {
+      projectMatches.sort((a, b) => {
+        const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
+        const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
+        return bScore - aScore;
+      });
+      return projectMatches[0];
+    }
+    if (Array.isArray(spec.unifiedAgentsWindowPatterns) && spec.unifiedAgentsWindowPatterns.length > 0) {
+      const unifiedMatches = matches.filter((w) => {
+        const title = String(w?.title || "").trim();
+        return spec.unifiedAgentsWindowPatterns.some((re) => re.test(title));
+      });
+      if (unifiedMatches.length > 0) {
+        unifiedMatches.sort((a, b) => {
+          const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
+          const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
+          return bScore - aScore;
+        });
+        return unifiedMatches[0];
+      }
+    }
+    if (enforceProject && spec.projectWindowed) {
+      return null;
+    }
+  }
+
   matches.sort((a, b) => {
     const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
     const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
@@ -202,7 +505,30 @@ function pickBestInputElement(elements = [], windowBounds = {}) {
   return bestScore > 0 ? best : null;
 }
 
-function pickSendButtonElement(elements = []) {
+function pickStopButtonElement(elements = []) {
+  return (
+    elements.find((el) => {
+      const role = String(el?.role || el?.control_type || "").toLowerCase();
+      const label = String(el?.name || el?.title || el?.label || el?.automation_id || "").trim();
+      return (
+        /button|axbutton/.test(role) &&
+        /^(?:stop(?:\s+generating|\s+responding|\s+agent)?|cancel(?:\s+generation|\s+turn)?|abort|interrupt|停止(?:生成|回复|运行)?|中止|取消生成)$/i.test(
+          label
+        )
+      );
+    }) || null
+  );
+}
+
+function pickSendButtonElement(elements = [], { preferSteer = false } = {}) {
+  if (preferSteer) {
+    const steerBtn = elements.find((el) => {
+      const role = String(el?.role || el?.control_type || "").toLowerCase();
+      const label = String(el?.name || el?.title || el?.label || "").trim();
+      return /button|axbutton/.test(role) && /^(?:steer|queue|send\s+now|inject|引导|插队|排队发送|立即发送)$/i.test(label);
+    });
+    if (steerBtn) return steerBtn;
+  }
   return (
     elements.find((el) => {
       const role = String(el?.role || el?.control_type || "").toLowerCase();
@@ -249,8 +575,94 @@ async function readWindowElements(client, win, query) {
   };
 }
 
-export async function pushViaCua({ engine, message, title = "", cuaClient } = {}) {
+async function stopWindowGeneration(client, win, spec, stateElements = [], { waitSettledMs = 800 } = {}) {
+  let stopBtn = pickStopButtonElement(stateElements);
+  let method = "";
+  if (stopBtn?.element_token) {
+    await callWithBackgroundFallback(client, "click", {
+      element_token: stopBtn.element_token,
+    }).catch(() => {});
+    method = "stop_button";
+  } else {
+    const stopKeys = spec?.stopHotkeys?.[0] || DEFAULT_STOP_HOTKEYS[0];
+    if (stopKeys.length === 1) {
+      await callWithBackgroundFallback(client, "press_key", {
+        pid: win.pid,
+        window_id: win.window_id,
+        key: stopKeys[0],
+      }).catch(() => {});
+    } else {
+      await callWithBackgroundFallback(client, "hotkey", {
+        pid: win.pid,
+        window_id: win.window_id,
+        keys: stopKeys,
+      }).catch(() => {});
+    }
+    method = "hotkey";
+  }
+
+  const maxWait = Math.max(0, Number(waitSettledMs) || 0);
+  if (maxWait > 0) {
+    const deadline = Date.now() + maxWait;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 180));
+      const refreshed = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+      stopBtn = pickStopButtonElement(refreshed.elements);
+      if (!stopBtn) {
+        return { stopped: true, method, state: refreshed };
+      }
+    }
+  }
+  return { stopped: true, method, state: null };
+}
+
+export async function stopViaCua({
+  engine,
+  cwd = "",
+  strictProjectWindow,
+  cuaClient,
+  waitSettledMs = 800,
+} = {}) {
   const cleanEngine = String(engine || "").toLowerCase();
+  if (!cuaClient && !isCuaDriverAvailable()) {
+    return { stopped: false, processKilled: false, remoteStopSupported: false, reason: "cua_unavailable" };
+  }
+  const client = cuaClient || getCuaClient();
+  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
+  const enforceProject =
+    strictProjectWindow !== undefined ? Boolean(strictProjectWindow && spec?.projectWindowed) : Boolean(cwd && spec?.projectWindowed);
+  const windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+  const win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+  if (!win) {
+    return { stopped: false, processKilled: false, remoteStopSupported: false, reason: "window_not_found" };
+  }
+  const state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+  const stopRes = await stopWindowGeneration(client, win, spec, state.elements, { waitSettledMs });
+  return {
+    stopped: Boolean(stopRes.stopped),
+    processKilled: Boolean(stopRes.stopped),
+    remoteStopSupported: true,
+    method: stopRes.method,
+    transport: "cua_ui",
+    pid: win.pid,
+    windowId: win.window_id,
+  };
+}
+
+export async function pushViaCua({
+  engine,
+  message,
+  title = "",
+  cwd = "",
+  strictProjectWindow,
+  newSession = false,
+  mode = "send",
+  cuaClient,
+  launchApp,
+  openWindowWaitMs = 5000,
+} = {}) {
+  const cleanEngine = String(engine || "").toLowerCase();
+  const cleanMode = String(mode || "send").trim().toLowerCase();
   const payloadText = String(message || "").trim();
   if (!payloadText) throw new Error("Message is required for desktop foreground injection.");
   if (!cuaClient && !isCuaDriverAvailable()) {
@@ -258,13 +670,59 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
   }
 
   const client = cuaClient || getCuaClient();
-  const windows = await listAllDesktopWindows({ cuaClient: client, force: true });
-  const win = matchDesktopWindow(cleanEngine, windows);
+  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
+  const enforceProject =
+    strictProjectWindow !== undefined ? Boolean(strictProjectWindow && spec?.projectWindowed) : Boolean(cwd && spec?.projectWindowed);
+  let windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+  let win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+
+  if (!win && cwd && enforceProject && typeof launchApp === "function") {
+    const launched = await launchApp(cwd);
+    if (launched) {
+      const deadline = Date.now() + Math.max(300, Number(openWindowWaitMs) || 5000);
+      while (Date.now() < deadline && !win) {
+        await new Promise((r) => setTimeout(r, 300));
+        windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+        win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+      }
+    }
+  }
+
   if (!win) {
+    const proj = extractProjectBasename(cwd);
+    if (proj && enforceProject) {
+      throw new Error(`No running desktop window found for '${cleanEngine}' matching project '${proj}'.`);
+    }
     throw new Error(`No running desktop window found for '${cleanEngine}'.`);
   }
 
+  if (newSession && (spec?.newChatHotkeys?.length || spec?.chatHotkeys?.length)) {
+    const openKeys = spec.newChatHotkeys?.[0] || spec.chatHotkeys?.[0];
+    await callWithBackgroundFallback(client, "hotkey", {
+      pid: win.pid,
+      window_id: win.window_id,
+      keys: openKeys,
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
   let state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+  const initialStopBtn = pickStopButtonElement(state.elements);
+  const wasBusy = Boolean(initialStopBtn);
+  let interruptedBeforeSend = false;
+
+  if (cleanMode === "interrupt" && !newSession) {
+    const stopRes = await stopWindowGeneration(client, win, spec, state.elements, {
+      waitSettledMs: wasBusy ? 800 : 180,
+    });
+    interruptedBeforeSend = Boolean(stopRes.stopped);
+    if (stopRes.state) {
+      state = stopRes.state;
+    } else {
+      state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
+    }
+  }
+
   let inputEl = pickBestInputElement(state.elements, win.bounds);
 
   if (!inputEl) {
@@ -272,7 +730,6 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
     inputEl = pickBestInputElement(state.elements, win.bounds);
   }
 
-  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
   if (!inputEl && spec?.chatHotkeys?.length) {
     await callWithBackgroundFallback(client, "hotkey", {
       pid: win.pid,
@@ -328,7 +785,7 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
     }
   }
 
-  const sendBtn = pickSendButtonElement(state.elements);
+  const sendBtn = pickSendButtonElement(state.elements, { preferSteer: cleanMode === "steer" });
   if (sendBtn?.element_token) {
     await callWithBackgroundFallback(client, "click", {
       element_token: sendBtn.element_token,
@@ -355,6 +812,9 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
     foregroundVisible: true,
     pid: win.pid,
     windowId: win.window_id,
+    ...(wasBusy ? { wasBusy: true } : {}),
+    ...(cleanMode === "steer" ? { steered: true, steerStrategy: "cua_live_inject" } : {}),
+    ...(interruptedBeforeSend ? { interrupted: true } : {}),
     output: `Injected${title ? ` [${title}]` : ""} into ${label} foreground window${winTitle}`,
   };
 }

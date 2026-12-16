@@ -164,6 +164,8 @@ public static class EverythingIpcHelper {
         int.TryParse(Environment.GetEnvironmentVariable("__MCP_EV_IPC_MAX") ?? "300", out maxResults);
         if (maxResults < 1) maxResults = 1;
         if (maxResults > 5000) maxResults = 5000;
+        uint offset = 0;
+        uint.TryParse(Environment.GetEnvironmentVariable("__MCP_EV_IPC_OFFSET") ?? "0", out offset);
 
         string clsName = "LocalMcpIpc_" + Guid.NewGuid().ToString("N");
         WndProc proc = MyWndProc;
@@ -179,7 +181,7 @@ public static class EverythingIpcHelper {
             BitConverter.GetBytes((uint)replyHwnd.ToInt64()).CopyTo(buf, 0);
             BitConverter.GetBytes((uint)1).CopyTo(buf, 4);
             BitConverter.GetBytes((uint)0).CopyTo(buf, 8);
-            BitConverter.GetBytes((uint)0).CopyTo(buf, 12);
+            BitConverter.GetBytes(offset).CopyTo(buf, 12);
             BitConverter.GetBytes((uint)maxResults).CopyTo(buf, 16);
             searchBytes.CopyTo(buf, 20);
 
@@ -316,7 +318,7 @@ export async function probeSystemEverythingIpc(baseDir = "") {
   }
 }
 
-export async function querySystemEverythingIpc({ query, maxResults = 300, fileType = "file", baseDir = "" } = {}) {
+export async function querySystemEverythingIpc({ query, maxResults = 300, offset = 0, fileType = "file", baseDir = "" } = {}) {
   if (process.platform !== "win32") return null;
   if (process.env.LOCAL_MCP_DISABLE_EVERYTHING_IPC === "1") return null;
   if (process.env.LOCAL_MCP_FORCE_IPC_SEARCH !== "1" && (process.env.NODE_TEST_CONTEXT || process.env.CI)) {
@@ -325,6 +327,7 @@ export async function querySystemEverythingIpc({ query, maxResults = 300, fileTy
   const helper = ensureEverythingIpcHelper(baseDir);
   if (!helper) return null;
 
+  const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
   try {
     const { stdout } = await execFileAsync(helper, [], {
       timeout: 3500,
@@ -334,6 +337,7 @@ export async function querySystemEverythingIpc({ query, maxResults = 300, fileTy
         ...process.env,
         __MCP_EV_IPC_QUERY: String(query || ""),
         __MCP_EV_IPC_MAX: String(maxResults || 300),
+        __MCP_EV_IPC_OFFSET: String(safeOffset),
         __MCP_EV_IPC_FILE_TYPE: String(fileType || "file"),
       },
     });
@@ -356,12 +360,13 @@ export async function querySystemEverythingIpc({ query, maxResults = 300, fileTy
           birthtimeMs: null,
           size: fileType === "dir" ? 0 : null,
         }));
+    const parsedTotal = Number(parsed.total);
     cachedProbe = { checkedAt: Date.now(), available: true };
     return {
       engine: "everything",
       paths: parsed.paths,
       items,
-      rawTotal: Number(parsed.total) || items.length,
+      rawTotal: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : null,
       rawFetchedCount: Number.isFinite(Number(parsed.fetched)) ? Number(parsed.fetched) : items.length,
       authoritativeZero: true,
       engineSortedBy: null,

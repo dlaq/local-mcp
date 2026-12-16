@@ -4,7 +4,14 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("mcpDesktop", {
   platform: process.platform,
+  arch: process.arch,
   invoke: (action, payload) => ipcRenderer.invoke("mcp-desktop:invoke", action, payload),
+  cancelUpdateDownload: () => ipcRenderer.invoke("mcp-desktop:invoke", "cancelUpdateDownload"),
+  getTailscaleFunnelStatus: () => ipcRenderer.invoke("mcp-desktop:invoke", "getTailscaleFunnelStatus"),
+  installTailscaleFunnel: (payload) => ipcRenderer.invoke("mcp-desktop:invoke", "installTailscaleFunnel", payload),
+  removeTailscaleFunnel: (payload) => ipcRenderer.invoke("mcp-desktop:invoke", "removeTailscaleFunnel", payload),
+  recheckTailscaleFunnel: () => ipcRenderer.invoke("mcp-desktop:invoke", "recheckTailscaleFunnel"),
+  cancelTailscaleFunnelSetup: () => ipcRenderer.invoke("mcp-desktop:invoke", "cancelTailscaleFunnelSetup"),
   onState: (callback) => {
     const handler = (_event, state) => callback(state);
     ipcRenderer.on("mcp-desktop:state", handler);
@@ -24,5 +31,30 @@ contextBridge.exposeInMainWorld("mcpDesktop", {
     const handler = (_event, usage) => callback(usage);
     ipcRenderer.on("mcp-desktop:usage", handler);
     return () => ipcRenderer.removeListener("mcp-desktop:usage", handler);
+  },
+  onWindowActivity: (callback) => {
+    const handler = (_event, activity) => callback(activity);
+    ipcRenderer.on("mcp-desktop:window-activity", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:window-activity", handler);
+  },
+  onToast: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:toast", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:toast", handler);
+  },
+  onPeerEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:peer-event", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:peer-event", handler);
+  },
+  onProtocolUri: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:protocol-uri", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:protocol-uri", handler);
+  },
+  onQuestionEvent: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("mcp-desktop:question-event", handler);
+    return () => ipcRenderer.removeListener("mcp-desktop:question-event", handler);
   },
 });

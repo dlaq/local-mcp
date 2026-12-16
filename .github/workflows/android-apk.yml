@@ -1,0 +1,184 @@
+name: Android APK Build (Preview)
+
+on:
+  pull_request:
+    branches: [preview]
+    paths:
+      - "android/**"
+      - "src/ui/public/**"
+      - "src/ui/copy.js"
+      - "src/ui/static-assets.js"
+      - "scripts/build-web-ui.mjs"
+      - "scripts/sync-android-assets.mjs"
+      - ".github/workflows/android-apk.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    name: Build & Verify Release APK (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Node dependencies & sync embedded web assets
+        run: |
+          npm ci
+          npm run ui:web
+          node scripts/sync-android-assets.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare APK signing keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
+          ANDROID_VER_CODE="$((30000 + GITHUB_RUN_NUMBER))"
+          echo "ANDROID_VERSION_CODE=${ANDROID_VER_CODE}" >> "${GITHUB_ENV}"
+          echo "version_code=${ANDROID_VER_CODE}" >> "${GITHUB_OUTPUT}"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP Preview, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Assemble Release APK
+        working-directory: android
+        env:
+          ANDROID_VERSION_NAME: 0.3.0-preview.${{ github.run_number }}
+          ANDROID_UPDATE_CHANNEL: preview
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK size (< 8MB), signature & SHA-256
+        id: verify_apk
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-android
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Release APK not found at ${RAW_APK}" >&2
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          OUT_APK="dist-android/LocalMCP-android-preview.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((8 * 1024 * 1024))
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (8 MB)" >&2
+            exit 1
+          fi
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
+          fi
+
+          node scripts/generate-android-version.mjs \
+            --channel preview \
+            --version-code "${{ steps.signing.outputs.version_code }}" \
+            --version-name "0.3.0-preview.${GITHUB_RUN_NUMBER}" \
+            --apk "${OUT_APK}" \
+            --apk-name "LocalMCP-android-preview.apk" \
+            --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/preview/LocalMCP-android-preview.apk" \
+            --out "dist-android/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest "dist-android/android-version.json" \
+            --apk "${OUT_APK}"
+
+          {
+            echo "### LocalMCP Android Preview APK"
+            echo ""
+            echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
+            echo "- **VersionCode**: \`${{ steps.signing.outputs.version_code }}\`"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
+            echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
+            echo "- **SHA-256**: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-release.jks"
+
+      - name: Upload LocalMCP-android-preview.apk Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: LocalMCP-android-preview.apk
+          path: |
+            dist-android/LocalMCP-android-preview.apk
+            dist-android/android-version.json
+          retention-days: 30
+          if-no-files-found: error

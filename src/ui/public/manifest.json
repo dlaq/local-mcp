@@ -1,14 +1,20 @@
 {
-  "name": "本地智控 · 远程工作台",
-  "short_name": "本地智控",
-  "start_url": "/ui",
-  "scope": "/ui",
+  "name": "LocalMCP · 远程工作台",
+  "short_name": "LocalMCP",
+  "start_url": "/remote/chat",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#111110",
   "theme_color": "#151412",
   "icons": [
     {
-      "src": "/ui/icon.svg",
+      "src": "/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"

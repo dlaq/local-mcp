@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="zh-cn" Codepage="65001" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="WelcomeDlgTitle">{\LocalMcpFontBigger}LocalMCP 安装向导</String>
+  <String Id="WelcomeDlgDescription">将为当前 Windows 用户安装或覆盖升级 LocalMCP。安装程序会自动关闭运行中的旧版本，并完整保留您的配置、访问密钥与 GUIDE.md。</String>
+  <String Id="VerifyReadyDlgInstallTitle">{\LocalMcpFontTitle}准备就绪，即将安装 LocalMCP</String>
+  <String Id="VerifyReadyDlgInstallText">点击“安装”开始部署。如已存在旧版本将自动完成无感升级。</String>
+  <String Id="ProgressDlgTitleInstalling">{\LocalMcpFontTitle}正在安装 LocalMCP</String>
+  <String Id="ProgressDlgTextInstalling">正在写入组件并完成配置，请稍候...</String>
+  <String Id="ExitDialogTitle">{\LocalMcpFontBigger}LocalMCP 安装完成</String>
+  <String Id="ExitDialogDescription">点击“完成”退出安装向导。</String>
+  <String Id="LaunchAppText">立即启动 LocalMCP</String>
+</WixLocalization>

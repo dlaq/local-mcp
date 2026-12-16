@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
+import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_CHECK } from "@/lib/icons";
 import { cn } from "@/lib/utils";
 
 function Select(props) {
@@ -28,7 +29,11 @@ function SelectTrigger({ className, size = "default", children, ...props }) {
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <ChevronDownIcon className="pointer-events-none size-4 text-muted-foreground" />
+        <ChevronDownIcon
+          size={ICON_SIZE.sm}
+          strokeWidth={ICON_STROKE}
+          className={cn("pointer-events-none text-muted-foreground", ICON_CLS.sm)}
+        />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -50,7 +55,7 @@ function SelectContent({ className, children, position = "popper", align = "star
         {...props}
       >
         <SelectPrimitive.ScrollUpButton className="flex cursor-default items-center justify-center py-1">
-          <ChevronUpIcon className="size-4" />
+          <ChevronUpIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
         </SelectPrimitive.ScrollUpButton>
         <SelectPrimitive.Viewport
           className={cn(
@@ -61,7 +66,7 @@ function SelectContent({ className, children, position = "popper", align = "star
           {children}
         </SelectPrimitive.Viewport>
         <SelectPrimitive.ScrollDownButton className="flex cursor-default items-center justify-center py-1">
-          <ChevronDownIcon className="size-4" />
+          <ChevronDownIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
         </SelectPrimitive.ScrollDownButton>
       </SelectPrimitive.Content>
     </SelectPrimitive.Portal>
@@ -80,7 +85,7 @@ function SelectItem({ className, children, ...props }) {
     >
       <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
         <SelectPrimitive.ItemIndicator>
-          <CheckIcon className="size-3.5" />
+          <CheckIcon size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={ICON_CLS.sm} />
         </SelectPrimitive.ItemIndicator>
       </span>
       <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>

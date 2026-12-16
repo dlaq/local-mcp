@@ -7,15 +7,19 @@ import { promisify } from "node:util";
 import { isPathInside } from "./config.js";
 import { probeSystemEverythingIpc, querySystemEverythingIpc } from "./everything-ipc.js";
 import {
+  DEFAULT_EVERYTHING_PUSHDOWN_SKIP_DIRS,
+  DEFAULT_SKIP_DIRS,
   enrichEntriesMetadata,
   extractStatMetadata,
   getRelativeDepth,
+  isSkippedRelativePath,
   matchesExtensions,
   matchesFileType,
   matchesTimeFilters,
   normalizeExtensions,
   normalizeFileType,
   parseNonNegativeInt,
+  resolveActiveSkipDirs,
   sortSearchEntries,
   windowsFileTimeToMs,
 } from "./search-filters.js";
@@ -100,15 +104,15 @@ function isTempPath(targetPath) {
   return false;
 }
 
-function hasHiddenOrSkippedSegment(relPath, skipDirs, isDirectory = false) {
-  const parts = relPath.split("/");
-  for (let i = 0; i < parts.length; i += 1) {
-    const seg = parts[i];
-    if (!seg) continue;
-    if (seg.startsWith(".")) return true;
-    if ((i < parts.length - 1 || isDirectory) && skipDirs.has(seg)) return true;
+function hasHiddenOrSkippedSegment(relPath, skipDirs, isDirectory = false, includeHidden = false) {
+  const parts = String(relPath || "").replaceAll("\\", "/").split("/");
+  if (!includeHidden) {
+    for (let i = 0; i < parts.length; i += 1) {
+      const seg = parts[i];
+      if (seg && seg.startsWith(".")) return true;
+    }
   }
-  return false;
+  return isSkippedRelativePath(relPath, isDirectory, skipDirs);
 }
 
 function readIniMap(iniPath) {
@@ -441,7 +445,7 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
           "-ExecutionPolicy",
           "Bypass",
           "-Command",
-          "$argList = $env:__MCP_EV_ARGS | ConvertFrom-Json; Start-Process -FilePath $env:__MCP_EV_EXE -ArgumentList $argList -WorkingDirectory $env:__MCP_EV_DIR -WindowStyle Hidden",
+          buildEverythingLaunchPsCommand(),
         ],
         {
           timeout: 6000,
@@ -471,10 +475,30 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
   return null;
 }
 
-export function buildEverythingSearchQuery(rootDir, rawPattern, options = {}) {
+const EVERYTHING_BATCH_SIZE = 500;
+const MAX_EVERYTHING_SCAN = 10000;
+const MAX_EVERYTHING_PAGES = 25;
+const EVERYTHING_BUDGET_MS = 4000;
+const MAX_STREAM_SCAN_LINES = 20000;
+const MAX_CONTENT_CANDIDATES = 4000;
+const MAX_SORT_CANDIDATES = 20000;
+const MAX_EVERYTHING_PUSHDOWN_EXCLUSIONS = 20;
+const MAX_EVERYTHING_PUSHDOWN_QUERY_CHARS = 800;
+
+export function analyzeEverythingPushdown(rootDir, rawPattern, options = {}) {
   const rootPrefix = rootDir.endsWith("\\") ? rootDir : `${rootDir}\\`;
   const fileType = normalizeFileType(options?.fileType);
   const extensions = normalizeExtensions(options?.extensions);
+  const skipSet = options?.skipDirs instanceof Set
+    ? options.skipDirs
+    : resolveActiveSkipDirs({ filterDirs: options?.filterDirs, excludeDirs: options?.excludeDirs });
+  const rootSegs = new Set(
+    String(rootDir || "")
+      .split(/[\\/]+/)
+      .filter(Boolean)
+      .map((s) => s.toLowerCase())
+  );
+  const rootPrefixLower = rootPrefix.toLowerCase();
 
   const parts = [`"${rootPrefix}"`];
   if (fileType === "file") {
@@ -482,19 +506,52 @@ export function buildEverythingSearchQuery(rootDir, rawPattern, options = {}) {
   } else if (fileType === "dir") {
     parts.push("folder:");
   }
-  parts.push(
-    "!\\node_modules\\",
-    "!\\.git\\",
-    "!\\dist\\",
-    "!\\build\\",
-    "!\\.next\\",
-    "!\\__pycache__\\"
-  );
+  if (skipSet.size > 0) {
+    const pushedLower = new Set();
+    let pushedCount = 0;
+    let queryChars = parts.join(" ").length;
+    const tryPushDir = (dir) => {
+      if (pushedCount >= MAX_EVERYTHING_PUSHDOWN_EXCLUSIONS) return;
+      const normDir = String(dir ?? "").trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+      if (!normDir || /["*?\r\n]/.test(normDir)) return;
+      const lowerKey = normDir.toLowerCase();
+      if (pushedLower.has(lowerKey)) return;
 
+      let token = "";
+      if (!normDir.includes("/")) {
+        if (rootSegs.has(lowerKey)) return;
+        token = /\s/.test(normDir) ? `!"\\${normDir}\\"` : `!\\${normDir}\\`;
+      } else {
+        const winDir = normDir.replaceAll("/", "\\");
+        if (rootPrefixLower.includes(`\\${winDir.toLowerCase()}\\`)) return;
+        const fullTarget = `${rootPrefix}${winDir}\\`;
+        token = /\s/.test(fullTarget) ? `!"${fullTarget}"` : `!${fullTarget}`;
+      }
+      if (queryChars + 1 + token.length > MAX_EVERYTHING_PUSHDOWN_QUERY_CHARS) return;
+
+      pushedLower.add(lowerKey);
+      parts.push(token);
+      queryChars += 1 + token.length;
+      pushedCount += 1;
+    };
+    for (const dir of skipSet) {
+      if (!DEFAULT_SKIP_DIRS.has(dir)) tryPushDir(dir);
+    }
+    for (const dir of DEFAULT_EVERYTHING_PUSHDOWN_SKIP_DIRS) {
+      if (skipSet.has(dir)) tryPushDir(dir);
+    }
+    for (const dir of skipSet) {
+      tryPushDir(dir);
+    }
+  }
+
+  let extensionsExact = extensions.length === 0;
   if (extensions.length > 0 && fileType !== "dir") {
     const simpleExts = [];
     let allPushable = true;
+    let allSingleDot = true;
     for (const ext of extensions) {
+      if (ext.includes(".")) allSingleDot = false;
       const tail = ext.includes(".") ? ext.split(".").pop() : ext;
       if (tail && /^[a-z0-9_-]+$/i.test(tail)) {
         if (!simpleExts.includes(tail)) simpleExts.push(tail);
@@ -505,25 +562,36 @@ export function buildEverythingSearchQuery(rootDir, rawPattern, options = {}) {
     }
     if (allPushable && simpleExts.length > 0) {
       parts.push(`ext:${simpleExts.join(";")}`);
+      extensionsExact = allSingleDot;
     }
   }
 
   const pattern = String(rawPattern || "").replaceAll("\\", "/").trim();
+  let patternExact = false;
   if (!pattern || pattern === "*" || pattern === "**" || pattern === "**/*") {
-    return parts.join(" ");
-  }
-
-  if (!/[*?]/.test(pattern)) {
-    const clean = pattern.replaceAll('"', "");
+    patternExact = true;
+  } else if (!/[*?]/.test(pattern)) {
+    const clean = pattern.replaceAll('"', "").replaceAll("/", "\\");
     if (clean) parts.push(`path:"${clean}"`);
-    return parts.join(" ");
+    patternExact = !pattern.includes('"') && !pattern.includes("/");
+  } else {
+    const baseSeg = pattern.split("/").pop() || "";
+    if (baseSeg && baseSeg !== "*" && baseSeg !== "**" && !baseSeg.includes('"')) {
+      parts.push(`"${baseSeg}"`);
+      patternExact = !pattern.includes("/") && !pattern.includes("?") && !pattern.includes('"');
+    }
   }
 
-  const baseSeg = pattern.split("/").pop() || "";
-  if (baseSeg && baseSeg !== "*" && baseSeg !== "**" && !baseSeg.includes('"')) {
-    parts.push(`"${baseSeg}"`);
-  }
-  return parts.join(" ");
+  return {
+    query: parts.join(" "),
+    supersetSafe: !pattern.includes('"'),
+    patternExact,
+    extensionsExact,
+  };
+}
+
+export function buildEverythingSearchQuery(rootDir, rawPattern, options = {}) {
+  return analyzeEverythingPushdown(rootDir, rawPattern, options).query;
 }
 
 function mapSortByToEverythingParam(sortBy) {
@@ -534,14 +602,14 @@ function mapSortByToEverythingParam(sortBy) {
   return "";
 }
 
-async function searchViaEverything({
+async function createEverythingSession({
   rootDir,
   pattern,
   fileType = "file",
   extensions = [],
   sortBy = "name",
   sortOrder = "asc",
-  fetchLimit,
+  skipDirs,
   artifactDir,
   allowedRoots,
 }) {
@@ -556,16 +624,29 @@ async function searchViaEverything({
     }
   }
 
-  const query = buildEverythingSearchQuery(rootDir, pattern, { fileType, extensions });
+  const pushdown = analyzeEverythingPushdown(rootDir, pattern, { fileType, extensions, skipDirs });
+  const query = pushdown.query;
+  const ipcDir = resolvePersistentEverythingDir(artifactDir);
 
   if (!useLocalHttp) {
-    const ipcResult = await querySystemEverythingIpc({
-      query,
-      maxResults: fetchLimit,
-      fileType,
-      baseDir: resolvePersistentEverythingDir(artifactDir),
-    });
-    if (ipcResult) return ipcResult;
+    const probeIpc = await probeSystemEverythingIpc(ipcDir);
+    if (probeIpc) {
+      return {
+        engine: "everything",
+        isIpc: true,
+        pushdown,
+        engineSortedBy: null,
+        async fetchPage(pageOffset, pageCount) {
+          return querySystemEverythingIpc({
+            query,
+            maxResults: pageCount,
+            offset: pageOffset,
+            fileType,
+            baseDir: ipcDir,
+          });
+        },
+      };
+    }
 
     const embedded = await ensureEmbeddedEverythingServer({ artifactDir, allowedRoots });
     if (!embedded) return null;
@@ -575,51 +656,66 @@ async function searchViaEverything({
     baseUrl = embedded.baseUrl;
   }
 
-  const params = new URLSearchParams({
-    search: query,
-    offset: "0",
-    count: String(fetchLimit),
-    json: "1",
-    path_column: "1",
-    size_column: "1",
-    date_modified_column: "1",
-    date_created_column: "1",
-  });
   const evSort = mapSortByToEverythingParam(sortBy);
-  if (evSort) {
-    params.set("sort", evSort);
-    params.set("ascending", sortOrder === "desc" ? "0" : "1");
-  }
-  const payload = await fetchJsonWithTimeout(`${baseUrl}?${params.toString()}`, 3500);
-  if (!payload || !Array.isArray(payload.results)) return null;
-
-  const items = [];
-  for (const item of payload.results) {
-    if (!item) continue;
-    const isDirectory = item.type === "folder";
-    if (!matchesFileType(isDirectory, fileType)) continue;
-    const name = String(item.name || "");
-    const parent = String(item.path || "");
-    if (!name) continue;
-    const fullPath = parent ? path.join(parent, name) : name;
-    items.push({
-      fullPath,
-      isDirectory,
-      mtimeMs: windowsFileTimeToMs(item.date_modified),
-      birthtimeMs: windowsFileTimeToMs(item.date_created),
-      size: isDirectory ? 0 : parseNonNegativeInt(item.size),
-    });
-  }
-
   return {
     engine: "everything",
-    paths: items.map((entry) => entry.fullPath),
-    items,
-    rawTotal: Number(payload.totalResults) || payload.results.length,
-    rawFetchedCount: payload.results.length,
-    authoritativeZero: true,
+    isIpc: false,
+    pushdown,
     engineSortedBy: evSort ? sortBy : null,
+    async fetchPage(pageOffset, pageCount) {
+      const params = new URLSearchParams({
+        search: query,
+        offset: String(Math.max(0, Math.trunc(pageOffset || 0))),
+        count: String(Math.max(1, Math.trunc(pageCount || 300))),
+        json: "1",
+        path_column: "1",
+        size_column: "1",
+        date_modified_column: "1",
+        date_created_column: "1",
+      });
+      if (evSort) {
+        params.set("sort", evSort);
+        params.set("ascending", sortOrder === "desc" ? "0" : "1");
+      }
+      const payload = await fetchJsonWithTimeout(`${baseUrl}?${params.toString()}`, 3500);
+      if (!payload || !Array.isArray(payload.results)) return null;
+
+      const items = [];
+      for (const item of payload.results) {
+        if (!item) continue;
+        const isDirectory = item.type === "folder";
+        if (!matchesFileType(isDirectory, fileType)) continue;
+        const name = String(item.name || "");
+        const parent = String(item.path || "");
+        if (!name) continue;
+        const fullPath = parent ? path.join(parent, name) : name;
+        items.push({
+          fullPath,
+          isDirectory,
+          mtimeMs: windowsFileTimeToMs(item.date_modified),
+          birthtimeMs: windowsFileTimeToMs(item.date_created),
+          size: isDirectory ? 0 : parseNonNegativeInt(item.size),
+        });
+      }
+
+      const parsedTotal = Number(payload.totalResults);
+      return {
+        engine: "everything",
+        paths: items.map((entry) => entry.fullPath),
+        items,
+        rawTotal: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : null,
+        rawFetchedCount: payload.results.length,
+        authoritativeZero: pushdown.supersetSafe,
+        engineSortedBy: evSort ? sortBy : null,
+      };
+    },
   };
+}
+
+async function searchViaEverything(opts) {
+  const session = await createEverythingSession(opts);
+  if (!session) return null;
+  return session.fetchPage(0, opts.fetchLimit);
 }
 
 function formatMdfindIso(ms, roundUp = false) {
@@ -672,12 +768,17 @@ export function extractMdfindSpec(rawPattern, options = {}) {
     || (hasExplicitFileType && fileType !== "file")
     || hasTimeFilter;
 
+  const normalizedRawPattern = String(rawPattern || "").replaceAll("\\", "/").trim();
+  const hasUnpushedRawPattern = Boolean(normalizedRawPattern)
+    && !["*", "**", "**/*"].includes(normalizedRawPattern)
+    && !patternSpec;
+
   if (!hasExtendedOptions) {
     return patternSpec;
   }
 
   const clauses = [];
-  let authoritativeZero = patternSpec ? patternSpec.authoritativeZero : true;
+  let authoritativeZero = patternSpec ? patternSpec.authoritativeZero : !hasUnpushedRawPattern;
 
   if (patternSpec) {
     clauses.push(patternSpec.predicate);
@@ -727,6 +828,112 @@ export function extractMdfindSpec(rawPattern, options = {}) {
   };
 }
 
+function streamSpawnLines(bin, args, { timeoutMs = 4000, maxLines = MAX_STREAM_SCAN_LINES, onLine }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let linesRead = 0;
+    let stoppedEarly = false;
+    let hitLineCap = false;
+    let timedOut = false;
+    let spawnError = null;
+    let stderrText = "";
+    let remainder = "";
+
+    let child;
+    try {
+      child = spawn(bin, args, {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (err) {
+      resolve({
+        linesRead: 0,
+        stoppedEarly: false,
+        hitLineCap: false,
+        timedOut: false,
+        exitCode: 1,
+        stderr: err instanceof Error ? err.message : String(err),
+        spawnError: err,
+      });
+      return;
+    }
+
+    const terminateChild = () => {
+      try { child.kill("SIGTERM"); } catch {}
+      setTimeout(() => {
+        try { if (!child.killed) child.kill("SIGKILL"); } catch {}
+      }, 200).unref?.();
+    };
+
+    const finish = (exitCode) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        linesRead,
+        stoppedEarly,
+        hitLineCap,
+        timedOut,
+        exitCode,
+        stderr: stderrText,
+        spawnError,
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminateChild();
+    }, timeoutMs);
+    timer.unref?.();
+
+    const processLine = (line) => {
+      if (!line || stoppedEarly || hitLineCap || timedOut) return;
+      linesRead += 1;
+      const keepGoing = onLine(line);
+      if (keepGoing === false) {
+        stoppedEarly = true;
+        terminateChild();
+        return;
+      }
+      if (linesRead >= maxLines) {
+        hitLineCap = true;
+        terminateChild();
+      }
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => {
+      if (stoppedEarly || hitLineCap || timedOut) return;
+      remainder += chunk;
+      const parts = remainder.split(/\r?\n/);
+      remainder = parts.pop() || "";
+      for (const line of parts) {
+        processLine(line);
+        if (stoppedEarly || hitLineCap || timedOut) break;
+      }
+    });
+
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (chunk) => {
+      if (stderrText.length < 4096) {
+        stderrText += chunk.slice(0, 4096 - stderrText.length);
+      }
+    });
+
+    child.once("error", (err) => {
+      spawnError = err;
+      finish(1);
+    });
+
+    child.once("close", (code) => {
+      if (remainder && !stoppedEarly && !hitLineCap && !timedOut) {
+        processLine(remainder);
+      }
+      finish(typeof code === "number" ? code : 1);
+    });
+  });
+}
+
 async function searchViaMdfind({
   rootDir,
   pattern,
@@ -736,7 +943,8 @@ async function searchViaMdfind({
   modifiedBeforeMs = null,
   createdAfterMs = null,
   createdBeforeMs = null,
-  fetchLimit,
+  fetchLimit = 300,
+  streamFilter = null,
 }) {
   const mdfindBin = "/usr/bin/mdfind";
   if (!existsSync(mdfindBin)) return null;
@@ -750,36 +958,95 @@ async function searchViaMdfind({
   });
   if (!spec) return null;
 
-  try {
-    const { stdout } = await execFileAsync(mdfindBin, ["-onlyin", rootDir, spec.predicate], {
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: 4000,
-    });
-    const lines = stdout.split(/\r?\n/).filter(Boolean);
-    const items = [];
-    let inspectedLines = 0;
-    for (const line of lines) {
-      if (items.length >= fetchLimit) break;
-      inspectedLines += 1;
-      try {
-        const info = statSync(line);
-        const meta = extractStatMetadata(info);
-        if (!matchesFileType(meta.isDirectory, fileType)) continue;
-        items.push({ fullPath: line, ...meta });
-      } catch {}
+  if (!streamFilter) {
+    try {
+      const { stdout } = await execFileAsync(mdfindBin, ["-onlyin", rootDir, spec.predicate], {
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 4000,
+        windowsHide: true,
+      });
+      const lines = stdout.split(/\r?\n/).filter(Boolean);
+      const items = [];
+      let inspectedLines = 0;
+      for (const line of lines) {
+        if (items.length >= fetchLimit) break;
+        inspectedLines += 1;
+        try {
+          const info = statSync(line);
+          const meta = extractStatMetadata(info);
+          if (!matchesFileType(meta.isDirectory, fileType)) continue;
+          items.push({ fullPath: line, ...meta });
+        } catch {}
+      }
+      return {
+        engine: "mdfind",
+        paths: items.map((entry) => entry.fullPath),
+        items,
+        rawTotal: lines.length,
+        rawFetchedCount: inspectedLines,
+        authoritativeZero: spec.authoritativeZero,
+        engineSortedBy: null,
+      };
+    } catch {
+      return null;
     }
-    return {
-      engine: "mdfind",
-      paths: items.map((entry) => entry.fullPath),
-      items,
-      rawTotal: lines.length,
-      rawFetchedCount: inspectedLines,
-      authoritativeZero: spec.authoritativeZero,
-      engineSortedBy: null,
-    };
-  } catch {
+  }
+
+  const items = [];
+  let unreadableFiles = 0;
+  let hitCollectCap = false;
+  const maxLines = streamFilter.maxLines ?? MAX_STREAM_SCAN_LINES;
+  const res = await streamSpawnLines(mdfindBin, ["-onlyin", rootDir, spec.predicate], {
+    timeoutMs: 4000,
+    maxLines,
+    onLine: (line) => {
+      const candidateMeta = streamFilter.prefilterPath(line);
+      if (!candidateMeta) return true;
+      let info;
+      try {
+        info = statSync(line);
+      } catch (err) {
+        if (err && err.code && err.code !== "ENOENT") unreadableFiles += 1;
+        return true;
+      }
+      const meta = extractStatMetadata(info);
+      if (!matchesFileType(meta.isDirectory, fileType)) return true;
+      if (hasHiddenOrSkippedSegment(candidateMeta.relPath, streamFilter.skipDirs, meta.isDirectory, Boolean(streamFilter.includeHidden))) {
+        return true;
+      }
+      if (!streamFilter.matchesTime(meta)) return true;
+      items.push({
+        path: candidateMeta.relPath,
+        fullPath: line,
+        ...meta,
+      });
+      if (!streamFilter.collectAll && items.length >= streamFilter.targetCount) {
+        return false;
+      }
+      if (streamFilter.collectAll && items.length >= streamFilter.maxCollect) {
+        hitCollectCap = true;
+        return false;
+      }
+      return true;
+    },
+  });
+
+  if (res.spawnError || res.timedOut) return null;
+  if (!res.stoppedEarly && !res.hitLineCap && !hitCollectCap && res.exitCode !== 0) {
     return null;
   }
+  const exhausted = !res.stoppedEarly && !res.hitLineCap && !hitCollectCap;
+  if (!exhausted && (streamFilter.collectAll || items.length < streamFilter.targetCount)) {
+    return null;
+  }
+  return {
+    engine: "mdfind",
+    items,
+    exhausted,
+    unreadableFiles,
+    authoritativeZero: Boolean(spec.authoritativeZero && exhausted),
+    engineSortedBy: null,
+  };
 }
 
 function detectLinuxLocateBin() {
@@ -794,45 +1061,118 @@ function detectLinuxLocateBin() {
   return "";
 }
 
-async function searchViaLocate({ rootDir, fileType = "file", fetchLimit }) {
-  const bin = detectLinuxLocateBin();
+export async function searchViaLocate({
+  rootDir,
+  fileType = "file",
+  fetchLimit = 300,
+  bin = detectLinuxLocateBin(),
+  streamFilter = null,
+}) {
   if (!bin) return null;
   const prefix = rootDir.endsWith("/") ? rootDir : `${rootDir}/`;
-  try {
-    const { stdout } = await execFileAsync(bin, ["-i", "-l", String(fetchLimit), "--", prefix], {
-      maxBuffer: 16 * 1024 * 1024,
-      timeout: 4000,
-    });
-    const lines = stdout.split(/\r?\n/).filter(Boolean);
-    const items = [];
-    for (const line of lines) {
-      if (!isPathInside(rootDir, line)) continue;
-      try {
-        const info = statSync(line);
-        const meta = extractStatMetadata(info);
-        if (!matchesFileType(meta.isDirectory, fileType)) continue;
-        items.push({ fullPath: line, ...meta });
-      } catch {}
+
+  if (!streamFilter) {
+    try {
+      // Ask for one extra row so truncation is detectable: locate filters by
+      // path prefix only, while pattern/extension/time filters run afterwards.
+      // Without the extra row a capped result looked complete (rawTotal equaled
+      // the fetched count) and matches past the cap were silently lost.
+      const { stdout } = await execFileAsync(bin, ["-i", "-l", String(fetchLimit + 1), "--", prefix], {
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 4000,
+        windowsHide: true,
+      });
+      const allLines = stdout.split(/\r?\n/).filter(Boolean);
+      const lines = allLines.slice(0, fetchLimit);
+      const items = [];
+      for (const line of lines) {
+        if (!isPathInside(rootDir, line)) continue;
+        try {
+          const info = statSync(line);
+          const meta = extractStatMetadata(info);
+          if (!matchesFileType(meta.isDirectory, fileType)) continue;
+          items.push({ fullPath: line, ...meta });
+        } catch {}
+      }
+      return {
+        engine: path.basename(bin),
+        paths: items.map((entry) => entry.fullPath),
+        items,
+        rawTotal: allLines.length,
+        rawFetchedCount: lines.length,
+        authoritativeZero: false,
+        engineSortedBy: null,
+      };
+    } catch {
+      return null;
     }
-    return {
-      engine: path.basename(bin),
-      paths: items.map((entry) => entry.fullPath),
-      items,
-      rawTotal: lines.length,
-      rawFetchedCount: lines.length,
-      authoritativeZero: false,
-      engineSortedBy: null,
-    };
-  } catch {
+  }
+
+  const items = [];
+  let unreadableFiles = 0;
+  let hitCollectCap = false;
+  const maxLines = streamFilter.maxLines ?? MAX_STREAM_SCAN_LINES;
+  const res = await streamSpawnLines(bin, ["-i", "-l", String(maxLines + 1), "--", prefix], {
+    timeoutMs: 4000,
+    maxLines,
+    onLine: (line) => {
+      if (!isPathInside(rootDir, line)) return true;
+      const candidateMeta = streamFilter.prefilterPath(line);
+      if (!candidateMeta) return true;
+      let info;
+      try {
+        info = statSync(line);
+      } catch (err) {
+        if (err && err.code && err.code !== "ENOENT") unreadableFiles += 1;
+        return true;
+      }
+      const meta = extractStatMetadata(info);
+      if (!matchesFileType(meta.isDirectory, fileType)) return true;
+      if (hasHiddenOrSkippedSegment(candidateMeta.relPath, streamFilter.skipDirs, meta.isDirectory, Boolean(streamFilter.includeHidden))) {
+        return true;
+      }
+      if (!streamFilter.matchesTime(meta)) return true;
+      items.push({
+        path: candidateMeta.relPath,
+        fullPath: line,
+        ...meta,
+      });
+      if (!streamFilter.collectAll && items.length >= streamFilter.targetCount) {
+        return false;
+      }
+      if (streamFilter.collectAll && items.length >= streamFilter.maxCollect) {
+        hitCollectCap = true;
+        return false;
+      }
+      return true;
+    },
+  });
+
+  if (res.spawnError || res.timedOut) return null;
+  // plocate/locate exits 1 with empty stderr when 0 entries match the prefix.
+  if (!res.stoppedEarly && !res.hitLineCap && !hitCollectCap && res.exitCode !== 0 && res.stderr.trim().length > 0) {
     return null;
   }
+  const exhausted = !res.stoppedEarly && !res.hitLineCap && !hitCollectCap;
+  if (!exhausted && (streamFilter.collectAll || items.length < streamFilter.targetCount)) {
+    return null;
+  }
+  return {
+    engine: path.basename(bin),
+    items,
+    exhausted,
+    unreadableFiles,
+    authoritativeZero: false,
+    engineSortedBy: null,
+  };
 }
 
 export async function fastSearchCandidateFiles({
   rootDir,
   pattern,
   includeHidden = false,
-  maxResults = 50,
+  maxResults = 150,
+  offset = 0,
   forContentScan = false,
   fileType = "file",
   extensions = [],
@@ -847,6 +1187,8 @@ export async function fastSearchCandidateFiles({
   assertPublicPath,
   matchesFilePattern,
   skipDirs,
+  filterDirs = true,
+  excludeDirs = [],
   artifactDir = "",
   allowedRoots = [],
 }) {
@@ -857,6 +1199,10 @@ export async function fastSearchCandidateFiles({
     return null;
   }
 
+  const activeSkipDirs = skipDirs instanceof Set
+    ? skipDirs
+    : resolveActiveSkipDirs({ filterDirs, excludeDirs });
+  const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
   const normalizedFileType = normalizeFileType(fileType);
   const normalizedExtensions = normalizeExtensions(extensions);
   const hasTimeFilter = modifiedAfterMs !== null
@@ -875,26 +1221,201 @@ export async function fastSearchCandidateFiles({
     || sortBy === "ctime"
     || sortBy === "size";
 
-  const fetchLimit = forContentScan
-    ? 4000
-    : (needsFullSort || hasTimeFilter || maxDepth !== null)
-      ? Math.min(Math.max(maxResults * 20, 2000), 5000)
-      : Math.min(Math.max(maxResults * 6, 300), 3000);
+  const prefilterPath = (candidatePath, isDirectoryHint = null) => {
+    if (!isSubPath(rootDir, candidatePath)) return null;
+    const relPath = relativeSubPath(rootDir, candidatePath);
+    if (!relPath || relPath.startsWith("..")) return null;
+    if (maxDepth !== null && getRelativeDepth(relPath) > maxDepth) return null;
+    if (isDirectoryHint !== null && !matchesFileType(isDirectoryHint, normalizedFileType)) return null;
+    if (hasHiddenOrSkippedSegment(relPath, activeSkipDirs, Boolean(isDirectoryHint), includeHidden)) return null;
+    try {
+      assertPublicPath(candidatePath);
+    } catch {
+      return null;
+    }
+    const fileName = path.basename(candidatePath);
+    if (!matchesFilePattern(relPath, fileName, pattern)) return null;
+    if (!matchesExtensions(fileName, normalizedExtensions)) return null;
+    return { relPath, fileName };
+  };
 
-  let raw = null;
   if (process.platform === "win32") {
-    raw = await searchViaEverything({
+    const session = await createEverythingSession({
       rootDir,
       pattern,
       fileType: normalizedFileType,
       extensions: normalizedExtensions,
       sortBy,
       sortOrder,
-      fetchLimit,
+      skipDirs: activeSkipDirs,
       artifactDir,
       allowedRoots,
     });
-  } else if (process.platform === "darwin") {
+    if (!session) return null;
+
+    // Everything HTTP sort=name sorts by basename rather than relPath, so it
+    // cannot substitute for global relPath sorting when needsFullSort is true.
+    const everythingOrderMatches = session.engineSortedBy === sortBy
+      && sortBy !== "name"
+      && sortBy !== "relevance"
+      && (sortBy !== "ctime" || !session.isIpc);
+    const collectAll = forContentScan || (needsFullSort && !everythingOrderMatches);
+    const targetCount = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : safeOffset + maxResults + 1;
+
+    let candidates = [];
+    let rawOffset = 0;
+    let rawScanned = 0;
+    let pages = 0;
+    let exhausted = false;
+    let prevSignature = "";
+    const startedAt = Date.now();
+
+    while (pages < MAX_EVERYTHING_PAGES && rawScanned < MAX_EVERYTHING_SCAN && Date.now() - startedAt < EVERYTHING_BUDGET_MS) {
+      const remainingScan = MAX_EVERYTHING_SCAN - rawScanned;
+      const batchSize = Math.min(EVERYTHING_BATCH_SIZE, remainingScan);
+      if (batchSize <= 0) break;
+
+      const page = await session.fetchPage(rawOffset, batchSize);
+      if (!page) {
+        if (pages === 0) return null;
+        break;
+      }
+      pages += 1;
+
+      const rawItems = Array.isArray(page.items)
+        ? page.items
+        : (page.paths || []).map((fullPath) => ({
+            fullPath,
+            isDirectory: normalizedFileType === "dir",
+            mtimeMs: null,
+            birthtimeMs: null,
+            size: normalizedFileType === "dir" ? 0 : null,
+          }));
+      const batchFetched = Number.isFinite(page.rawFetchedCount) ? page.rawFetchedCount : rawItems.length;
+      const rawTotal = Number.isFinite(page.rawTotal) ? page.rawTotal : null;
+
+      const firstPath = rawItems[0]?.fullPath || "";
+      const lastPath = rawItems[rawItems.length - 1]?.fullPath || "";
+      const pageSig = `${batchFetched}:${firstPath}:${lastPath}`;
+      if (rawOffset > 0 && batchFetched > 0 && pageSig === prevSignature) {
+        // Server ignored offset and repeated the previous page; cannot advance safely.
+        break;
+      }
+      prevSignature = pageSig;
+
+      let batchCandidates = [];
+      for (const item of rawItems) {
+        const metaPath = prefilterPath(item.fullPath, Boolean(item.isDirectory));
+        if (!metaPath) continue;
+        batchCandidates.push({
+          path: metaPath.relPath,
+          fullPath: item.fullPath,
+          isDirectory: Boolean(item.isDirectory),
+          mtimeMs: item.mtimeMs ?? null,
+          birthtimeMs: item.birthtimeMs ?? null,
+          size: item.size ?? null,
+        });
+      }
+
+      if (needsStatBeforeSlice && batchCandidates.length > 0) {
+        batchCandidates = await enrichEntriesMetadata(batchCandidates, { concurrency: 16 });
+        if (hasTimeFilter) {
+          batchCandidates = batchCandidates.filter((entry) => matchesTimeFilters(entry, timeFilters));
+        }
+      }
+
+      for (const entry of batchCandidates) {
+        candidates.push(entry);
+        if (!collectAll && candidates.length >= targetCount) {
+          break;
+        }
+        if (forContentScan && candidates.length > MAX_CONTENT_CANDIDATES) {
+          return null;
+        }
+        if (collectAll && candidates.length >= MAX_SORT_CANDIDATES) {
+          break;
+        }
+      }
+
+      rawScanned += batchFetched;
+      rawOffset += batchFetched;
+
+      const pageExhausted = rawTotal !== null
+        ? rawOffset >= rawTotal
+        : batchFetched < batchSize;
+      if (pageExhausted) {
+        exhausted = true;
+        break;
+      }
+
+      if (batchFetched === 0 || batchFetched < batchSize) {
+        // Server returned fewer rows than requested while rawTotal still reports more.
+        break;
+      }
+
+      if (!collectAll && candidates.length >= targetCount) {
+        break;
+      }
+      if (collectAll && candidates.length >= MAX_SORT_CANDIDATES) {
+        break;
+      }
+    }
+
+    if (forContentScan && !exhausted) {
+      return null;
+    }
+    if (collectAll && !exhausted) {
+      return null;
+    }
+    if (!collectAll && !exhausted && candidates.length < targetCount) {
+      return null;
+    }
+
+    if (exhausted || needsFullSort) {
+      candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
+    }
+
+    const paged = forContentScan ? candidates : candidates.slice(safeOffset, safeOffset + maxResults);
+    const hasMore = !forContentScan && (!exhausted || candidates.length > safeOffset + maxResults);
+
+    const enriched = !forContentScan && !needsStatBeforeSlice && paged.length > 0
+      ? await enrichEntriesMetadata(paged, { concurrency: 16 })
+      : paged;
+
+    return {
+      engine: session.engine,
+      matches: enriched,
+      truncated: hasMore,
+      hasMore,
+      nextOffset: hasMore ? safeOffset + enriched.length : null,
+      authoritativeZero: Boolean(
+        safeOffset === 0
+        && candidates.length === 0
+        && exhausted
+        && session.pushdown.supersetSafe
+        && !hasTimeFilter
+        && maxDepth === null
+      ),
+      unreadableFiles: 0,
+    };
+  }
+
+  const collectAll = forContentScan || needsFullSort;
+  const targetCount = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : safeOffset + maxResults + 1;
+  const maxCollect = forContentScan ? MAX_CONTENT_CANDIDATES + 1 : MAX_SORT_CANDIDATES;
+  const streamFilter = {
+    skipDirs: activeSkipDirs,
+    includeHidden,
+    collectAll,
+    targetCount,
+    maxCollect,
+    maxLines: MAX_STREAM_SCAN_LINES,
+    prefilterPath: (line) => prefilterPath(line, null),
+    matchesTime: (meta) => !hasTimeFilter || matchesTimeFilters(meta, timeFilters),
+  };
+
+  let raw = null;
+  if (process.platform === "darwin") {
     raw = await searchViaMdfind({
       rootDir,
       pattern,
@@ -904,103 +1425,68 @@ export async function fastSearchCandidateFiles({
       modifiedBeforeMs,
       createdAfterMs,
       createdBeforeMs,
-      fetchLimit,
+      streamFilter,
     });
   } else if (process.platform === "linux") {
-    raw = await searchViaLocate({ rootDir, fileType: normalizedFileType, fetchLimit });
+    raw = await searchViaLocate({
+      rootDir,
+      fileType: normalizedFileType,
+      streamFilter,
+    });
   }
   if (!raw) return null;
 
-  const rawItems = Array.isArray(raw.items)
-    ? raw.items
-    : (raw.paths || []).map((fullPath) => ({
-        fullPath,
-        isDirectory: normalizedFileType === "dir",
-        mtimeMs: null,
-        birthtimeMs: null,
-        size: normalizedFileType === "dir" ? 0 : null,
-      }));
-
-  const rawFetchedCount = Number.isFinite(raw.rawFetchedCount) ? raw.rawFetchedCount : rawItems.length;
-  const rawWasTruncated = raw.rawTotal > rawFetchedCount;
-  if (forContentScan && rawWasTruncated) {
+  let candidates = raw.items || [];
+  if (forContentScan && (!raw.exhausted || candidates.length > MAX_CONTENT_CANDIDATES)) {
     return null;
   }
-  if (rawWasTruncated) {
-    const hasUnpushedFilter = maxDepth !== null
-      || (raw.engine === "everything" && hasTimeFilter)
-      || (raw.engine !== "everything" && raw.engine !== "mdfind" && (hasTimeFilter || normalizedExtensions.length > 0));
-    const sortUnreliable = needsFullSort && (
-      raw.engineSortedBy !== sortBy
-      || (sortBy === "ctime" && rawItems.some((item) => !Number.isFinite(item.birthtimeMs)))
-    );
-    if (hasUnpushedFilter || sortUnreliable) {
-      return null;
-    }
+
+  if (raw.exhausted || needsFullSort) {
+    candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
   }
 
-  let candidates = [];
-  let truncated = false;
-
-  for (const item of rawItems) {
-    const candidatePath = item.fullPath;
-    if (!isSubPath(rootDir, candidatePath)) continue;
-    const relPath = relativeSubPath(rootDir, candidatePath);
-    if (!relPath || relPath.startsWith("..")) continue;
-    if (maxDepth !== null && getRelativeDepth(relPath) > maxDepth) continue;
-    if (!matchesFileType(item.isDirectory, normalizedFileType)) continue;
-    if (hasHiddenOrSkippedSegment(relPath, skipDirs, item.isDirectory)) continue;
-    try {
-      assertPublicPath(candidatePath);
-    } catch {
-      continue;
-    }
-    const fileName = path.basename(candidatePath);
-    if (!matchesFilePattern(relPath, fileName, pattern)) continue;
-    if (!matchesExtensions(fileName, normalizedExtensions)) continue;
-
-    if (!forContentScan && !needsFullSort && !hasTimeFilter && candidates.length >= maxResults) {
-      truncated = true;
-      break;
-    }
-    candidates.push({
-      path: relPath,
-      fullPath: candidatePath,
-      isDirectory: Boolean(item.isDirectory),
-      mtimeMs: item.mtimeMs ?? null,
-      birthtimeMs: item.birthtimeMs ?? null,
-      size: item.size ?? null,
-    });
-  }
-
-  if (needsStatBeforeSlice && candidates.length > 0) {
-    candidates = await enrichEntriesMetadata(candidates, { concurrency: 16 });
-    if (hasTimeFilter) {
-      candidates = candidates.filter((entry) => matchesTimeFilters(entry, timeFilters));
-    }
-  }
-
-  candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
-
-  if (!forContentScan && candidates.length > maxResults) {
-    truncated = true;
-    candidates = candidates.slice(0, maxResults);
-  }
-
-  if (!forContentScan && !truncated && rawWasTruncated && candidates.length >= maxResults) {
-    truncated = true;
-  }
-
-  if (!forContentScan && !needsStatBeforeSlice && candidates.length > 0) {
-    candidates = await enrichEntriesMetadata(candidates, { concurrency: 16 });
-  }
+  const paged = forContentScan ? candidates : candidates.slice(safeOffset, safeOffset + maxResults);
+  const hasMore = !forContentScan && (!raw.exhausted || candidates.length > safeOffset + maxResults);
 
   return {
     engine: raw.engine,
-    matches: candidates,
-    truncated,
-    authoritativeZero: Boolean(raw.authoritativeZero && !hasTimeFilter && maxDepth === null),
+    matches: paged,
+    truncated: hasMore,
+    hasMore,
+    nextOffset: hasMore ? safeOffset + paged.length : null,
+    authoritativeZero: Boolean(
+      safeOffset === 0
+      && candidates.length === 0
+      && raw.authoritativeZero
+      && raw.exhausted
+      && !hasTimeFilter
+      && maxDepth === null
+    ),
+    unreadableFiles: raw.unreadableFiles || 0,
   };
+}
+
+export function buildEverythingLaunchPsCommand() {
+  return [
+    "$raw = $env:__MCP_EV_ARGS | ConvertFrom-Json -ErrorAction Stop;",
+    "$q = New-Object 'System.Collections.Generic.Queue[object]';",
+    "if ($null -ne $raw) { $q.Enqueue($raw) };",
+    "$l = New-Object 'System.Collections.Generic.List[string]';",
+    "while ($q.Count -gt 0) {",
+    "  $x = $q.Dequeue();",
+    "  if ($null -eq $x) { continue };",
+    "  if ($x -is [string]) {",
+    "    if ($x -eq '') { $l.Add('\"\"') }",
+    "    elseif ($x -match '[\\s\"]') {",
+    "      $esc = [regex]::Replace([regex]::Replace($x, '(\\\\*)\"', '$1$1\\\"'), '(\\\\+)$', '$1$1');",
+    "      $l.Add('\"' + $esc + '\"')",
+    "    } else { $l.Add($x) }",
+    "  } elseif ($x -is [System.Collections.IEnumerable]) {",
+    "    foreach ($s in $x) { if ($null -ne $s) { $q.Enqueue($s) } }",
+    "  } else { $l.Add([string]$x) }",
+    "};",
+    "if ($l.Count -gt 0) { Start-Process -FilePath $env:__MCP_EV_EXE -ArgumentList ($l.ToArray() -join ' ') -WorkingDirectory $env:__MCP_EV_DIR -WindowStyle Hidden }",
+  ].join(" ");
 }
 
 export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}) {

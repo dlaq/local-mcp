@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalMCP</string>
+    <string name="notif_channel_tasks_name">智能体任务通知</string>
+    <string name="notif_channel_tasks_desc">来自 LocalMCP 远程工作台的任务完成与待审批提醒。</string>
+    <string name="scanner_title">扫码绑定电脑</string>
+    <string name="scanner_close">关闭</string>
+    <string name="scanner_torch">闪光灯</string>
+    <string name="scanner_no_permission">需要相机权限才能扫描绑定二维码。</string>
+    <string name="back_exit_hint">再按一次返回退出</string>
+    <string name="download_started">开始下载 %1$s</string>
+    <string name="download_saved">已保存到下载目录：%1$s</string>
+    <string name="download_failed">下载失败</string>
+</resources>

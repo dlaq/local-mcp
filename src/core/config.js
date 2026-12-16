@@ -1,14 +1,90 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { getStandardSkillCandidates } from "./context-discovery.js";
+import { resolveOrCreateDeviceId } from "./device-id.js";
+import { normalizeDefaultShell } from "./shell-resolve.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
+
+export function computeSrcCodeHash(rootDir = PROJECT_ROOT) {
+  const srcDir = path.join(String(rootDir || PROJECT_ROOT), "src");
+  if (!existsSync(srcDir)) return "";
+  const relFiles = [];
+  const walk = (dirPath, prefix = "") => {
+    let entries = [];
+    try {
+      entries = readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const name = entry.name;
+      if (!name || name === ".DS_Store" || name === "Thumbs.db" || name.endsWith(".tmp") || name.endsWith(".bak")) {
+        continue;
+      }
+      const fullPath = path.join(dirPath, name);
+      const relPosix = prefix ? `${prefix}/${name}` : name;
+      if (entry.isDirectory()) {
+        walk(fullPath, relPosix);
+      } else if (entry.isFile()) {
+        relFiles.push({ relPosix, fullPath });
+      }
+    }
+  };
+  walk(srcDir);
+  if (relFiles.length === 0) return "";
+  const hash = createHash("sha256");
+  for (const item of relFiles) {
+    hash.update(item.relPosix);
+    hash.update("\0");
+    hash.update(readFileSync(item.fullPath));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+export function parseMacAppleLanguagesOutput(rawOutput) {
+  const text = String(rawOutput || "");
+  const quoted = text.match(/"([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"/);
+  if (quoted?.[1]) return quoted[1];
+  const bare = text
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^[,(\s]+|[),\s]+$/g, ""))
+    .find((l) => /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*$/.test(l));
+  return bare || "";
+}
+
+export function ensureMacSystemLocaleEnv(env = process.env) {
+  if (!env || process.platform !== "darwin") return "";
+  const existing = String(env.LOCAL_MCP_SYSTEM_LOCALE || "").trim();
+  if (existing && !/^(?:c|posix)(?:\.|$)/i.test(existing)) return existing;
+  const posixLang = String(env.LC_ALL || env.LC_MESSAGES || env.LANG || "").trim();
+  if (posixLang && !/^(?:c|posix)(?:\.|$)/i.test(posixLang)) return posixLang;
+  try {
+    const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], {
+      encoding: "utf8",
+      timeout: 800,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    const parsed = parseMacAppleLanguagesOutput(out);
+    if (parsed) {
+      env.LOCAL_MCP_SYSTEM_LOCALE = parsed;
+      return parsed;
+    }
+  } catch {}
+  return "";
+}
+
+ensureMacSystemLocaleEnv();
 
 const DEFAULT_SAFE_EXECUTABLES = [
   "pwd",
@@ -44,10 +120,25 @@ const DEFAULT_SAFE_EXECUTABLES = [
   "tasklist",
 ];
 
-export function childEnvironment() {
-  const env = { ...process.env };
+export const SILENT_CLI_ENV_DEFAULTS = Object.freeze({
+  AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  NO_UPDATE_NOTIFIER: "1",
+});
+
+export function childEnvironment(baseEnv = process.env) {
+  const env = { ...(baseEnv || process.env) };
   for (const key of Object.keys(env)) {
     if (/^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE)$/i.test(key)) delete env[key];
+  }
+  return env;
+}
+
+export function buildSilentCliEnv(baseEnv = process.env) {
+  const env = childEnvironment(baseEnv);
+  for (const [key, value] of Object.entries(SILENT_CLI_ENV_DEFAULTS)) {
+    if (env[key] === undefined || env[key] === "") {
+      env[key] = value;
+    }
   }
   return env;
 }
@@ -98,7 +189,7 @@ export function isQuickTunnelMode(rawMode) {
   return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
 }
 
-export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } = {}) {
+export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, codeRootDir = "" } = {}) {
   const platform = process.platform;
   const envFilePath = env.DOTENV_CONFIG_PATH
     ? path.resolve(cwd, env.DOTENV_CONFIG_PATH)
@@ -112,6 +203,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   const artifactDir = path.join(runtimeDir, ".mcp-artifacts");
   const auditDir = path.join(runtimeDir, ".mcp-audit");
   const guideFilePath = String(env.MCP_GUIDE_FILE || "").trim() || path.join(cwd, "GUIDE.md");
+  const resolvedCodeRoot = codeRootDir ? path.resolve(cwd, codeRootDir) : PROJECT_ROOT;
+  const loadedCodeHash = computeSrcCodeHash(resolvedCodeRoot);
   const version = readPackageVersion();
 
   const resolveOrCreateSecretKey = () => {
@@ -143,9 +236,37 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     return new Set(source.map((item) => item.trim()).filter(Boolean));
   };
 
+  const DEFAULT_MODEL_ENV_KEY_RE =
+    /^(?:(?:LOCALMCP_)?DEFAULT_AGENT_(?:MODELS|EFFORTS)|(?:LOCALMCP_)?[A-Z0-9_]+_DEFAULT_(?:MODEL|EFFORT))$/;
+
+  const extractDefaultModelEnv = (primarySource, fallbackSource = {}) => {
+    const out = {};
+    const mergedKeys = new Set([
+      ...Object.keys(fallbackSource || {}),
+      ...Object.keys(primarySource || {}),
+    ]);
+    for (const key of mergedKeys) {
+      if (!DEFAULT_MODEL_ENV_KEY_RE.test(key)) continue;
+      const val = Object.prototype.hasOwnProperty.call(primarySource || {}, key)
+        ? primarySource[key]
+        : fallbackSource?.[key];
+      const clean = String(val ?? "").trim();
+      if (clean) out[key] = clean;
+    }
+    return out;
+  };
+
+  const rawInstanceId = String(env.LOCALMCP_INSTANCE_ID || "").trim();
+  const instanceId = rawInstanceId && rawInstanceId !== "default" ? rawInstanceId : "";
+  const deviceIdentity = resolveOrCreateDeviceId({ artifactDir, platform, instanceId });
+
   const state = {
     cwd,
+    codeRootDir: resolvedCodeRoot,
+    loadedCodeHash,
     platform,
+    instanceId,
+    deviceId: deviceIdentity.deviceId,
     version,
     startedAt: new Date(),
     envFilePath,
@@ -159,6 +280,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
+    pinnedSkills: String(env.PINNED_SKILLS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10),
     disabledSessionEngines: String(env.DISABLED_SESSION_ENGINES || "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
@@ -167,9 +293,15 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
+    customIconPath: expandHome(String(env.LOCAL_MCP_CUSTOM_ICON ?? "").trim()),
+    tunnelMode: String(env.TUNNEL_MODE || "").trim().toLowerCase(),
+    frpProxyType: String(env.FRP_PROXY_TYPE || "http").trim().toLowerCase() || "http",
     quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
+    defaultShell: normalizeDefaultShell(env.DEFAULT_SHELL),
+    guideSourceMode: String(env.GUIDE_SOURCE_MODE || "").trim().toLowerCase(),
+    guideSourceFile: expandHome(String(env.GUIDE_SOURCE_FILE || "").trim()),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
     allowWrites: env.ALLOW_WRITES === "1",
     allowShell: env.ALLOW_SHELL === "1",
@@ -178,31 +310,46 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     allowOpen: env.ALLOW_OPEN === "1",
     allowAppleScript: (env.ALLOW_APPLESCRIPT ?? (platform === "darwin" ? "1" : "0")) === "1",
     allowGui: env.ALLOW_GUI === "1",
+    linuxDesktop: String(env.LOCALMCP_LINUX_DESKTOP ?? "").trim(),
+    linuxHyprlandTools: String(env.LOCALMCP_HYPRLAND_TOOLS ?? "").trim(),
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
+    allowPublicShare: (env.ALLOW_PUBLIC_SHARE ?? "1") === "1",
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
     requireOAuthApprovalPin: env.OAUTH_REQUIRE_APPROVAL_PIN === "1",
     oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 2592000),
     maxCommandOutputChars: Number(env.MAX_COMMAND_OUTPUT_CHARS ?? 20000),
     maxReadBytes: Number(env.MAX_READ_BYTES ?? 262144),
-    maxDirectoryEntries: Number(env.MAX_DIRECTORY_ENTRIES ?? 300),
+    maxDirectoryEntries: Number(env.MAX_DIRECTORY_ENTRIES ?? 500),
     commandTimeoutMs: Number(env.COMMAND_TIMEOUT_MS ?? 15000),
     safeExecutables: parseSafeExecutables(env.SAFE_EXECUTABLES),
+    defaultModelEnv: extractDefaultModelEnv(env),
   };
 
   let lastEnvMtimeMs = -1;
+  let lastEnvSize = -1;
   let lastReloadCheckAt = 0;
+  const secretRotatedListeners = new Set();
   state.configGeneration = 1;
+
+  function onSecretRotated(listener) {
+    if (typeof listener !== "function") return () => {};
+    secretRotatedListeners.add(listener);
+    return () => secretRotatedListeners.delete(listener);
+  }
 
   function reload({ force = false } = {}) {
     const now = Date.now();
-    if (!force && now - lastReloadCheckAt < 2000) return false;
+    if (!force && now - lastReloadCheckAt < 50) return false;
     lastReloadCheckAt = now;
     try {
       if (!existsSync(state.envFilePath)) return false;
-      const mtimeMs = statSync(state.envFilePath).mtimeMs;
-      if (!force && mtimeMs === lastEnvMtimeMs) return false;
+      const st = statSync(state.envFilePath);
+      if (!force && st.mtimeMs === lastEnvMtimeMs && st.size === lastEnvSize) return false;
       const parsed = dotenv.parse(readFileSync(state.envFilePath, "utf8"));
-      lastEnvMtimeMs = mtimeMs;
+      lastEnvMtimeMs = st.mtimeMs;
+      lastEnvSize = st.size;
+      const prevSecret = state.secretKey;
+      const prevPin = state.controlPin;
 
       const pick = (key) => (Object.prototype.hasOwnProperty.call(parsed, key) ? parsed[key] : env[key]);
       state.allowWrites = pick("ALLOW_WRITES") === "1";
@@ -212,23 +359,37 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.allowOpen = pick("ALLOW_OPEN") === "1";
       state.allowAppleScript = (pick("ALLOW_APPLESCRIPT") ?? (platform === "darwin" ? "1" : "0")) === "1";
       state.allowGui = pick("ALLOW_GUI") === "1";
+      state.linuxDesktop = String(pick("LOCALMCP_LINUX_DESKTOP") ?? "").trim();
+      state.linuxHyprlandTools = String(pick("LOCALMCP_HYPRLAND_TOOLS") ?? "").trim();
       state.allowAgents = (pick("ALLOW_AGENTS") ?? "1") === "1";
+      state.allowPublicShare = (pick("ALLOW_PUBLIC_SHARE") ?? "1") === "1";
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
+      state.customIconPath = expandHome(String(pick("LOCAL_MCP_CUSTOM_ICON") ?? "").trim());
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
       state.disabledSkills = String(pick("DISABLED_SKILLS") || "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
+      state.pinnedSkills = String(pick("PINNED_SKILLS") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 10);
       state.disabledSessionEngines = String(pick("DISABLED_SESSION_ENGINES") || "")
         .split(",")
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
+      state.tunnelMode = String(pick("TUNNEL_MODE") || "").trim().toLowerCase();
+      state.frpProxyType = String(pick("FRP_PROXY_TYPE") || "http").trim().toLowerCase() || "http";
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
       state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";
+      state.defaultShell = normalizeDefaultShell(pick("DEFAULT_SHELL"));
+      state.guideSourceMode = String(pick("GUIDE_SOURCE_MODE") || "").trim().toLowerCase();
+      state.guideSourceFile = expandHome(String(pick("GUIDE_SOURCE_FILE") || "").trim());
 
       if (pick("LOCAL_CONTROL_ROOTS") !== undefined) {
         state.allowedRoots = parseRoots(pick("LOCAL_CONTROL_ROOTS"));
@@ -236,9 +397,25 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       if (pick("SAFE_EXECUTABLES")) {
         state.safeExecutables = parseSafeExecutables(pick("SAFE_EXECUTABLES"));
       }
+      state.defaultModelEnv = extractDefaultModelEnv(parsed, env);
       state.configGeneration += 1;
+      if (prevSecret !== state.secretKey || prevPin !== state.controlPin) {
+        for (const listener of secretRotatedListeners) {
+          try {
+            listener({
+              prevSecret,
+              nextSecret: state.secretKey,
+              prevPin,
+              nextPin: state.controlPin,
+            });
+          } catch {}
+        }
+      }
+      state.lastReloadError = null;
       return true;
-    } catch {
+    } catch (err) {
+      state.lastReloadError = err instanceof Error ? err.message : String(err);
+      console.error("[local-mcp] Failed to reload .env:", state.lastReloadError);
       return false;
     }
   }
@@ -257,6 +434,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       appleScript: state.allowAppleScript,
       gui: state.allowGui,
       agents: state.allowAgents,
+      publicShare: state.allowPublicShare,
       powerShell: platform === "win32",
       readToolsRequireAuth: state.connectionMode !== "local",
       oauth: state.connectionMode !== "local" && !state.quickTunnel,
@@ -340,6 +518,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   return {
     state,
     reload,
+    onSecretRotated,
     hasConfiguredControlPin,
     getCapabilities,
     resolveAllowedPath,

@@ -1,8 +1,10 @@
+import { buildServerIcons } from "./favicon.js";
+
 export function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-secret-key",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-secret-key, X-LocalMCP-Caller",
     "Access-Control-Expose-Headers": "Mcp-Session-Id",
   };
 }
@@ -14,6 +16,19 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
     ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
+}
+
+export function extractMcpSessionId(req) {
+  const raw = req?.headers?.["mcp-session-id"];
+  const sid = String(Array.isArray(raw) ? raw[0] : raw || "").trim();
+  if (!sid || /[\r\n\0]/.test(sid)) return "";
+  return sid;
+}
+
+export function buildMcpSessionEchoHeaders(req, res) {
+  const sid = extractMcpSessionId(req);
+  if (!sid || res?.hasHeader?.("mcp-session-id")) return {};
+  return { "Mcp-Session-Id": sid };
 }
 
 export function truncateText(text, maxChars = 20000) {
@@ -37,6 +52,28 @@ export function okResult(text, structuredContent = undefined) {
 
 export function errorResult(error) {
   const message = error instanceof Error ? error.message : String(error);
+  const issue = error && typeof error === "object" && error.issue ? String(error.issue) : "";
+  const nextStep = error && typeof error === "object" && error.nextStep ? String(error.nextStep) : "";
+  const engine = error && typeof error === "object" && error.engine ? String(error.engine) : "";
+  const candidates =
+    error && typeof error === "object" && Array.isArray(error.candidates) && error.candidates.length > 0
+      ? error.candidates
+      : null;
+  if (issue || nextStep || candidates) {
+    const text = nextStep && !message.includes(nextStep) ? `${message}\n${nextStep}` : message;
+    return {
+      isError: true,
+      content: [{ type: "text", text }],
+      structuredContent: {
+        ok: false,
+        error: message,
+        ...(engine ? { engine } : {}),
+        ...(issue ? { issue } : {}),
+        ...(candidates ? { candidates } : {}),
+        ...(nextStep ? { nextStep } : {}),
+      },
+    };
+  }
   return {
     isError: true,
     content: [{ type: "text", text: message }],
@@ -76,8 +113,9 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   const version = meta?.["io.modelcontextprotocol/protocolVersion"];
   const headers = req.headers;
   if (version === undefined && !headers["mcp-method"] && headers["mcp-protocol-version"] !== MODERN && body?.method !== "server/discover") return false;
+  const sessionHeaders = body?.method === "initialize" ? {} : buildMcpSessionEchoHeaders(req, res);
   const fail = (status, code, message, data) => {
-    sendJson(res, status, { jsonrpc: "2.0", id: body?.id ?? null, error: { code, message, data } });
+    sendJson(res, status, { jsonrpc: "2.0", id: body?.id ?? null, error: { code, message, data } }, sessionHeaders);
     return true;
   };
   if (body?.jsonrpc !== "2.0" || !["number", "string"].includes(typeof body.id) || typeof body.method !== "string") {
@@ -96,7 +134,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   let result;
   switch (body.method) {
     case "server/discover":
-      result = { supportedVersions, capabilities: { tools: {} }, instructions: registry.getInstructions() };
+      result = { supportedVersions, capabilities: { tools: { listChanged: true } }, instructions: registry.getInstructions() };
       break;
     case "tools/list":
       result = { tools: registry.descriptorsFor ? registry.descriptorsFor(authContext) : registry.descriptors };
@@ -107,12 +145,19 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
     default:
       return fail(200, -32601, "Method not found");
   }
-  result._meta = { ...result._meta, "io.modelcontextprotocol/serverInfo": { name: state.serverName, version: state.version } };
-  sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
+  result._meta = {
+    ...result._meta,
+    "io.modelcontextprotocol/serverInfo": {
+      name: state.serverName,
+      version: state.version,
+      icons: buildServerIcons(state),
+    },
+  };
+  sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, sessionHeaders);
   return true;
 }
 
-export async function handleClassicStatelessRpc(req, res, body, registry, authContext, state) {
+export async function handleClassicStatelessRpc(req, res, body, registry, authContext, state, auth = null) {
   if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return false;
   }
@@ -120,7 +165,7 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
   // Notifications have no id and return 202 Accepted per MCP Streamable HTTP spec
   if (body.id === undefined) {
     if (body.method.startsWith("notifications/")) {
-      res.writeHead(202, corsHeaders()).end();
+      res.writeHead(202, { ...corsHeaders(), ...buildMcpSessionEchoHeaders(req, res) }).end();
       return true;
     }
     return false;
@@ -135,33 +180,48 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
     case "initialize": {
       const requested = String(body.params?.protocolVersion || "");
       const protocolVersion = CLASSIC_VERSIONS.includes(requested) ? requested : CLASSIC_VERSIONS[0];
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: body.id,
-        result: {
-          protocolVersion,
-          capabilities: { tools: {} },
-          serverInfo: { name: state.serverName, version: state.version },
-          instructions: registry.getInstructions(),
+      const sessionId = auth?.registerMcpSession?.(body.params?.clientInfo || {}, { req, authContext });
+      sendJson(
+        res,
+        200,
+        {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion,
+            capabilities: { tools: { listChanged: true } },
+            serverInfo: {
+              name: state.serverName,
+              version: state.version,
+              icons: buildServerIcons(state),
+            },
+            instructions: registry.getInstructions(),
+          },
         },
-      });
+        sessionId ? { "Mcp-Session-Id": sessionId } : {}
+      );
       return true;
     }
     case "ping": {
-      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result: {} });
+      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result: {} }, buildMcpSessionEchoHeaders(req, res));
       return true;
     }
     case "tools/list": {
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: body.id,
-        result: { tools: registry.descriptorsFor(authContext) },
-      });
+      sendJson(
+        res,
+        200,
+        {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { tools: registry.descriptorsFor(authContext) },
+        },
+        buildMcpSessionEchoHeaders(req, res)
+      );
       return true;
     }
     case "tools/call": {
       const result = await registry.callTool(body, authContext);
-      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
+      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result }, buildMcpSessionEchoHeaders(req, res));
       return true;
     }
     default:

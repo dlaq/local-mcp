@@ -1,6 +1,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { Minus, Terminal, X } from "lucide-react";
 import App from "./App.jsx";
+import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_BRAND } from "./lib/icons.js";
 import "./styles.css";
 
 const desktopApi = typeof window !== "undefined" ? window.mcpDesktop : null;
@@ -16,18 +18,14 @@ function detectPlatform() {
   return "win32";
 }
 
-function detectIsMac() {
-  return detectPlatform() === "darwin";
-}
-
 function defaultCliRepairCmd(platform) {
   if (platform === "darwin") {
-    return 'curl -fSL "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+    return "curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash";
   }
   if (platform === "linux") {
     return "curl -fsSL https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.sh | bash";
   }
-  return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/dlaq/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+  return "irm https://raw.githubusercontent.com/dlaq/local-mcp/main/scripts/install.ps1 | iex";
 }
 
 class DesktopErrorBoundary extends React.Component {
@@ -148,10 +146,13 @@ class DesktopErrorBoundary extends React.Component {
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
         <header className={`win-dragbar ${isMac ? "is-mac" : ""}`}>
-          <div className="flex h-full items-center gap-2">
+          <div className="flex h-full items-center gap-2.5">
             {isMac && <span className="mac-divider" aria-hidden="true" />}
-            <span className="text-[14px] font-semibold">本地智控</span>
-            <span className="font-mono text-[13px] text-muted-foreground">// LocalMCP</span>
+            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
+              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
+            </span>
+            <span className="text-[14px] font-semibold">LocalMCP</span>
+            <span className="font-mono text-[13px] text-muted-foreground">// RECOVERY</span>
           </div>
           {!isMac && (
             <div className="win-controls">
@@ -161,7 +162,7 @@ class DesktopErrorBoundary extends React.Component {
                 aria-label="最小化"
                 onClick={() => desktopApi?.invoke?.("winMinimize")}
               >
-                -
+                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
               <button
                 type="button"
@@ -169,7 +170,7 @@ class DesktopErrorBoundary extends React.Component {
                 aria-label="关闭"
                 onClick={() => desktopApi?.invoke?.("winClose")}
               >
-                ×
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
             </div>
           )}
@@ -187,7 +188,7 @@ class DesktopErrorBoundary extends React.Component {
                 <button
                   type="button"
                   disabled={this.state.busy}
-                  className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] hover:opacity-90 disabled:opacity-60"
+                  className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] hover:bg-[#e7be6a] disabled:opacity-60"
                   onClick={() => this.handleRepairUpdate()}
                 >
                   一键拉取最新修复版

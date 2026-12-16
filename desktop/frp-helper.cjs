@@ -1,6 +1,7 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -140,8 +141,14 @@ function parseSimpleFrpToml(content) {
     user: "",
     protocol: "tcp",
     tlsEnable: false,
+    proxyType: "http",
+    remotePort: "",
+    customDomain: "",
+    subdomain: "",
+    publicUrl: "",
   };
   let section = "";
+  let proxyBlockCount = 0;
   const lines = String(content || "").split(/\r?\n/);
   const unquote = (raw) => {
     const s = String(raw || "").trim();
@@ -153,11 +160,50 @@ function parseSimpleFrpToml(content) {
     }
     return s;
   };
+  const parseDomainList = (raw) => {
+    const s = String(raw || "").trim();
+    if (s.startsWith("[") && s.endsWith("]")) {
+      try {
+        const arr = JSON.parse(s);
+        if (Array.isArray(arr)) {
+          return arr.map((item) => String(item || "").trim()).filter(Boolean).join(", ");
+        }
+      } catch {
+        const inner = s.slice(1, -1);
+        return inner
+          .split(",")
+          .map((item) => unquote(item))
+          .map((item) => String(item || "").trim())
+          .filter(Boolean)
+          .join(", ");
+      }
+    }
+    return unquote(s)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join(", ");
+  };
+
   for (const rawLine of lines) {
+    const trimmedRaw = rawLine.trim();
+    const commentMeta = trimmedRaw.match(/^#\s*(?:publicUrl|public_url)\s*=\s*(.+)$/i);
+    if (commentMeta) {
+      const rawUrl = unquote(commentMeta[1]);
+      if (rawUrl) {
+        try {
+          out.publicUrl = normalizePublicOrigin(rawUrl);
+        } catch {
+          out.publicUrl = rawUrl;
+        }
+      }
+      continue;
+    }
     const line = (rawLine.match(/^(?:"(?:\\.|[^"\\])*"|'[^']*'|[^#'"])*/)?.[0] || "").trim();
     if (!line || line.startsWith("#")) continue;
     if (line.startsWith("[[")) {
       section = line.slice(2, -2).trim();
+      if (section === "proxies") proxyBlockCount += 1;
       continue;
     }
     if (line.startsWith("[")) {
@@ -167,7 +213,8 @@ function parseSimpleFrpToml(content) {
     const eq = line.indexOf("=");
     if (eq < 0) continue;
     const key = line.slice(0, eq).trim();
-    const val = unquote(line.slice(eq + 1).trim());
+    const rawVal = line.slice(eq + 1).trim();
+    const val = unquote(rawVal);
     if (!section || section === "common") {
       if (key === "serverAddr" || key === "server_addr") out.serverAddr = val;
       else if (key === "serverPort" || key === "server_port") out.serverPort = Number(val) || 7000;
@@ -181,9 +228,75 @@ function parseSimpleFrpToml(content) {
       out.protocol = val || "tcp";
     } else if (section === "transport.tls" && key === "enable") {
       out.tlsEnable = val === "true";
+    } else if (section === "proxies" && proxyBlockCount <= 1) {
+      if (key === "type") {
+        const lowerType = val.toLowerCase();
+        if (["http", "https", "tcp"].includes(lowerType)) out.proxyType = lowerType;
+      } else if (key === "remotePort" || key === "remote_port") {
+        const rp = Number(val);
+        if (Number.isInteger(rp) && rp >= 1 && rp <= 65535) out.remotePort = String(rp);
+      } else if (key === "customDomains" || key === "custom_domains") {
+        out.customDomain = parseDomainList(rawVal);
+      } else if (key === "subdomain") {
+        out.subdomain = val;
+      }
+    }
+  }
+
+  if (!out.publicUrl && (out.proxyType === "http" || out.proxyType === "https") && out.customDomain) {
+    const firstDomain = out.customDomain.split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
+    if (firstDomain && !firstDomain.startsWith("*") && firstDomain.includes(".")) {
+      try {
+        out.publicUrl = normalizePublicOrigin(firstDomain);
+      } catch {}
     }
   }
   return out;
+}
+
+function assertSafeTarEntries(tarCmd, archivePath) {
+  const listing = execFileSync(tarCmd, ["-tf", archivePath], {
+    encoding: "utf8",
+    timeout: 20000,
+    windowsHide: true,
+  });
+  for (const rawLine of String(listing || "").split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    if (
+      entry.includes("\0") ||
+      entry.startsWith("/") ||
+      entry.startsWith("\\") ||
+      /^[A-Za-z]:/.test(entry)
+    ) {
+      throw new Error(`Unsafe archive entry path rejected: ${entry}`);
+    }
+    const parts = entry.split(/[\\/]+/).filter(Boolean);
+    if (parts.includes("..")) {
+      throw new Error(`Path traversal archive entry rejected: ${entry}`);
+    }
+  }
+}
+
+function clearMacQuarantine(filePath, execFileSyncFn = execFileSync, platform = process.platform) {
+  if (platform !== "darwin" || !filePath) return;
+  try {
+    execFileSyncFn("/usr/bin/xattr", ["-d", "com.apple.quarantine", filePath], {
+      timeout: 3000,
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+  } catch {
+    // Ignore when com.apple.quarantine is absent.
+  }
+}
+
+function clearWindowsZoneIdentifier(filePath, platform = process.platform) {
+  if (platform !== "win32" || !filePath) return;
+  try {
+    fs.rmSync(`${filePath}:Zone.Identifier`, { force: true });
+  } catch {
+    // Ignore missing Zone.Identifier stream or unsupported filesystem.
+  }
 }
 
 function extractFrpcFromArchive(archivePath, destBinPath) {
@@ -191,19 +304,25 @@ function extractFrpcFromArchive(archivePath, destBinPath) {
   fs.mkdirSync(tempExtract, { recursive: true });
   try {
     const tarCmd = process.platform === "win32" ? "tar.exe" : "tar";
+    assertSafeTarEntries(tarCmd, archivePath);
     execFileSync(tarCmd, ["-xf", archivePath, "-C", tempExtract], {
       timeout: 30000,
       windowsHide: true,
     });
+    const realRoot = fs.realpathSync(tempExtract);
     const wanted = process.platform === "win32" ? "frpc.exe" : "frpc";
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           const hit = walk(full);
           if (hit) return hit;
-        } else if (entry.name.toLowerCase() === wanted) {
-          return full;
+        } else if (entry.isFile() && entry.name.toLowerCase() === wanted) {
+          const realFile = fs.realpathSync(full);
+          if (realFile === realRoot || realFile.startsWith(realRoot + path.sep)) {
+            return realFile;
+          }
         }
       }
       return "";
@@ -214,6 +333,9 @@ function extractFrpcFromArchive(archivePath, destBinPath) {
     fs.copyFileSync(found, destBinPath);
     if (process.platform !== "win32") {
       fs.chmodSync(destBinPath, 0o755);
+      clearMacQuarantine(destBinPath);
+    } else {
+      clearWindowsZoneIdentifier(destBinPath);
     }
     return destBinPath;
   } catch {
@@ -270,6 +392,33 @@ function getFrpReleaseAssetInfo() {
   };
 }
 
+async function verifyFrpcArchiveSha256(archivePath, filename, version) {
+  const sumsUrl = `https://github.com/fatedier/frp/releases/download/v${version}/frp_sha256_checksums.txt`;
+  const resp = await fetch(sumsUrl, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!resp.ok) {
+    throw new Error(`获取 frpc 官方校验和失败 (HTTP ${resp.status})`);
+  }
+  const text = await resp.text();
+  let expected = "";
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (m && path.basename(m[2].trim()) === filename) {
+      expected = m[1].toLowerCase();
+      break;
+    }
+  }
+  if (!expected) {
+    throw new Error(`frp_sha256_checksums.txt 中未找到 ${filename} 的校验和`);
+  }
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(archivePath)).digest("hex").toLowerCase();
+  if (actual !== expected) {
+    throw new Error(`frpc 压缩包 SHA-256 校验失败 (expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)})`);
+  }
+}
+
 async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) {
   const existing = resolveFrpcBinary({ binDir, dataDir });
   if (existing) return existing;
@@ -293,7 +442,10 @@ async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) 
   }
   const buf = Buffer.from(await resp.arrayBuffer());
   fs.writeFileSync(archivePath, buf);
+  clearWindowsZoneIdentifier(archivePath);
+  clearMacQuarantine(archivePath);
   try {
+    await verifyFrpcArchiveSha256(archivePath, asset.filename, FRP_VERSION);
     const extracted = extractFrpcFromArchive(archivePath, destBinPath);
     if (!extracted) {
       throw new Error("解压 frpc 压缩包失败");
@@ -307,6 +459,8 @@ async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) 
 module.exports = {
   FRP_VERSION,
   buildFrpcToml,
+  clearMacQuarantine,
+  clearWindowsZoneIdentifier,
   ensureFrpcBinary,
   isFrpConfigReady,
   normalizePublicOrigin,

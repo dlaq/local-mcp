@@ -220,8 +220,11 @@ function parseUnifiedDiff(patchText) {
         } else if (cur === "" && i === lines.length - 1) {
           i += 1;
           break;
+        } else if (cur === "") {
+          hunk.oldLines.push("");
+          hunk.newLines.push("");
         } else {
-          break;
+          throw new Error(`Invalid unified diff hunk line: "${cur}"`);
         }
         i += 1;
       }

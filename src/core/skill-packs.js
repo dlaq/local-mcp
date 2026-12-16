@@ -41,9 +41,17 @@ function loadLedger(storageDir) {
   if (!fs.existsSync(file)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    if (!Array.isArray(parsed)) {
+      throw new Error("Calendar ledger root must be a JSON array.");
+    }
+    return parsed;
+  } catch (err) {
+    if (err && err.code === "ENOENT") return [];
+    try {
+      const backupPath = file + ".corrupt-" + Date.now();
+      fs.copyFileSync(file, backupPath);
+    } catch {}
+    throw new Error("Failed to load calendar ledger (" + file + "): " + (err instanceof Error ? err.message : String(err)));
   }
 }
 
@@ -132,6 +140,7 @@ function syncMacCalendarAdd(ev, calendarName = "") {
   const out = execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa], {
     encoding: "utf8",
     timeout: 12000,
+    windowsHide: true,
     env: {
       ...process.env,
       __LOCALMCP_CAL_PAYLOAD: JSON.stringify({ ...ev, calendarName }),
@@ -176,6 +185,7 @@ function queryMacCalendarEvents(fromDate, toDate) {
   const out = execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa], {
     encoding: "utf8",
     timeout: 12000,
+    windowsHide: true,
     env: {
       ...process.env,
       __LOCALMCP_CAL_WIN: JSON.stringify({ from: fromDate.toISOString(), to: toDate.toISOString() }),
@@ -201,6 +211,7 @@ function removeMacCalendarEvent(nativeUid) {
   const out = execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", jxa], {
     encoding: "utf8",
     timeout: 10000,
+    windowsHide: true,
     env: { ...process.env, __LOCALMCP_CAL_UID: String(nativeUid) },
   });
   return Boolean(JSON.parse(out.trim()).removed);
@@ -268,7 +279,7 @@ function openSystemCalendarFile(icsPath) {
     return true;
   }
   if (process.platform === "darwin") {
-    execFileSync("/usr/bin/open", [icsPath], { timeout: 6000 });
+    execFileSync("/usr/bin/open", [icsPath], { timeout: 6000, windowsHide: true });
     return true;
   }
   return false;
@@ -313,6 +324,7 @@ if (command === "add") {
 
   fs.writeFileSync(icsPath, buildIcsContent(record), "utf8");
 
+  const warnings = [];
   if (!isMock) {
     if (process.platform === "darwin") {
       try {
@@ -320,7 +332,8 @@ if (command === "add") {
         record.provider = "macos-calendar";
         record.nativeId = res.uid || "";
         if (res.calendar) record.calendar = res.calendar;
-      } catch {
+      } catch (err) {
+        warnings.push("macOS Calendar sync failed: " + (err instanceof Error ? err.message : String(err)));
         if (flags.open) {
           try { record.openedInApp = openSystemCalendarFile(icsPath); } catch {}
         }
@@ -330,8 +343,9 @@ if (command === "add") {
         const res = syncWindowsOutlookComAdd(record);
         record.provider = "windows-outlook-com";
         record.nativeId = res.entryId || "";
-      } catch {
+      } catch (err) {
         record.provider = "windows-ics";
+        warnings.push("Windows Outlook sync failed (saved ICS instead): " + (err instanceof Error ? err.message : String(err)));
       }
       if (flags.open) {
         try { record.openedInApp = openSystemCalendarFile(icsPath); } catch {}
@@ -344,7 +358,9 @@ if (command === "add") {
   events.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
   saveLedger(storageDir, events);
 
-  console.log(JSON.stringify({ ok: true, action: "add", event: record }, null, 2));
+  const addOut = { ok: true, action: "add", event: record };
+  if (warnings.length > 0) addOut.warnings = warnings;
+  console.log(JSON.stringify(addOut, null, 2));
 } else if (command === "list") {
   const days = Math.min(Math.max(Number(flags.days || 7) || 7, 1), 365);
   const fromDate = flags.from ? parseDateInput(String(flags.from), "from") : new Date();
@@ -357,6 +373,7 @@ if (command === "add") {
   });
 
   const merged = [...ledger];
+  const warnings = [];
   if (!isMock && process.platform === "darwin") {
     try {
       const macEvents = queryMacCalendarEvents(fromDate, toDate);
@@ -364,24 +381,22 @@ if (command === "add") {
       for (const me of macEvents) {
         if (!knownNativeIds.has(me.id)) merged.push(me);
       }
-    } catch {}
+    } catch (err) {
+      warnings.push("macOS Calendar query failed: " + (err instanceof Error ? err.message : String(err)));
+    }
   }
 
   merged.sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime());
-  console.log(
-    JSON.stringify(
-      {
-        ok: true,
-        action: "list",
-        from: fromDate.toISOString(),
-        to: toDate.toISOString(),
-        count: merged.length,
-        events: merged,
-      },
-      null,
-      2
-    )
-  );
+  const listOut = {
+    ok: true,
+    action: "list",
+    ...(warnings.length > 0 ? { warnings } : {}),
+    from: fromDate.toISOString(),
+    to: toDate.toISOString(),
+    count: merged.length,
+    events: merged,
+  };
+  console.log(JSON.stringify(listOut, null, 2));
 } else if (command === "remove" || command === "delete") {
   const targetId = String(flags.id || "").trim();
   if (!targetId) throw new Error("Missing required --id <EVENT_ID>");
@@ -448,7 +463,7 @@ export const BUILTIN_SKILL_PACKS = [
         summary: "兼容 Windows 与 macOS：写入日程提醒、查询近期安排、生成标准 ICS 日历项",
         skillMd: `---
 name: localmcp-calendar
-description: 跨平台读写本机系统日历与日程提醒（兼容 Windows 与 macOS）。当用户要求「写日程」「加个日历提醒」「排个会」「预约时间」「查看今天或近期日程」「删除日程」时触发。
+description: ${JSON.stringify("跨平台读写本机系统日历与日程提醒（兼容 Windows 与 macOS）。当用户要求「写日程」「加个日历提醒」「排个会」「预约时间」「查看今天或近期日程」「删除日程」时触发。")}
 ---
 ${CALENDAR_MARKER}
 
@@ -481,7 +496,7 @@ ${CALENDAR_MARKER}
         summary: "Windows & macOS compatible: create events, set reminders, query upcoming schedules, and export RFC 5545 ICS",
         skillMd: `---
 name: localmcp-calendar
-description: Create, list, and remove local calendar events and reminders on Windows and macOS. Trigger when the user asks to schedule a meeting, write a calendar event, set a local reminder, check upcoming schedules, or delete an appointment.
+description: ${JSON.stringify("Create, list, and remove local calendar events and reminders on Windows and macOS. Trigger when the user asks to schedule a meeting, write a calendar event, set a local reminder, check upcoming schedules, or delete an appointment.")}
 ---
 ${CALENDAR_MARKER}
 
@@ -513,7 +528,7 @@ ${CALENDAR_MARKER}
         summary: "Windows・macOS 対応：カレンダーへの予定追加、リマインダー設定、直近の予定確認（ICS 標準対応）",
         skillMd: `---
 name: localmcp-calendar
-description: Windows と macOS のシステムカレンダーに予定やリマインダーを追加・一覧表示・削除します。「予定を入れて」「カレンダーに登録」「リマインダーを設定」「今週の予定を確認」「予定を削除」などの依頼時に使用します。
+description: ${JSON.stringify("Windows と macOS のシステムカレンダーに予定やリマインダーを追加・一覧表示・削除します。「予定を入れて」「カレンダーに登録」「リマインダーを設定」「今週の予定を確認」「予定を削除」などの依頼時に使用します。")}
 ---
 ${CALENDAR_MARKER}
 
@@ -539,9 +554,10 @@ ${CALENDAR_MARKER}
     },
     buildFiles(localeCode) {
       const copy = this.i18n[localeCode] || this.i18n.zh;
+      const toLf = (s) => String(s || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
       return {
-        "SKILL.md": copy.skillMd,
-        "calendar.mjs": CALENDAR_SCRIPT,
+        "SKILL.md": toLf(copy.skillMd),
+        "calendar.mjs": toLf(CALENDAR_SCRIPT),
       };
     },
   },
@@ -628,6 +644,7 @@ export function installSkillPack(
 
   const realDestParent = path.dirname(realDest);
   const linkedIds = [];
+  const warnings = [];
   for (const entry of TOOL_CATALOG) {
     if (!entry.meshTarget) continue;
     const parentDir = resolveCatalogParentDir(entry, homedir);
@@ -661,10 +678,19 @@ export function installSkillPack(
       }
       fs.symlinkSync(realDest, link, process.platform === "win32" ? "junction" : "dir");
       linkedIds.push(entry.id);
-    } catch {}
+    } catch (err) {
+      warnings.push({ id: entry.id, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
-  return { ok: true, id: pack.id, skillName: pack.skillName, skillPath: realDest, linkedIds };
+  return {
+    ok: true,
+    id: pack.id,
+    skillName: pack.skillName,
+    skillPath: realDest,
+    linkedIds,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 export function uninstallSkillPack(packId, { primarySkillDir = "", homedir = os.homedir() } = {}) {
@@ -719,15 +745,19 @@ export function syncEnabledSkillPacks({
   detectedEngines = new Set(),
 } = {}) {
   const enabledSet = new Set(Array.isArray(enabledPackIds) ? enabledPackIds : []);
+  const errors = [];
   for (const pack of BUILTIN_SKILL_PACKS) {
     if (enabledSet.has(pack.id) || isSkillPackInstalled(pack.id, { primarySkillDir, homedir })) {
       if (enabledSet.has(pack.id)) {
         try {
           installSkillPack(pack.id, { primarySkillDir, homedir, locale, detectedEngines });
-        } catch {}
+        } catch (err) {
+          errors.push({ id: pack.id, error: err instanceof Error ? err.message : String(err) });
+        }
       }
     }
   }
+  return { ok: errors.length === 0, ...(errors.length > 0 ? { errors } : {}) };
 }
 
 export function listSkillPacks({
@@ -740,6 +770,12 @@ export function listSkillPacks({
   const enabledSet = new Set(Array.isArray(enabledPackIds) ? enabledPackIds : []);
   return BUILTIN_SKILL_PACKS.map((pack) => {
     const copy = pack.i18n[localeCode] || pack.i18n.zh;
+    const i18n = Object.fromEntries(
+      Object.entries(pack.i18n).map(([code, entry]) => [
+        code,
+        { title: entry.title, summary: entry.summary },
+      ])
+    );
     const installed = isSkillPackInstalled(pack.id, { primarySkillDir, homedir });
     return {
       id: pack.id,
@@ -751,6 +787,7 @@ export function listSkillPacks({
       enabled: installed || enabledSet.has(pack.id),
       title: copy.title,
       summary: copy.summary,
+      i18n,
       skillPath: resolvePrimaryPackDir(pack, primarySkillDir, homedir),
     };
   });

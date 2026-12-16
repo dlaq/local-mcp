@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalMCP</string>
+    <string name="notif_channel_tasks_name">エージェント通知</string>
+    <string name="notif_channel_tasks_desc">LocalMCP タスク完了・承認待ち通知。</string>
+    <string name="scanner_title">QRコードをスキャン</string>
+    <string name="scanner_close">閉じる</string>
+    <string name="scanner_torch">ライト</string>
+    <string name="scanner_no_permission">QRスキャンにはカメラ権限が必要です。</string>
+    <string name="back_exit_hint">もう一度戻ると終了します</string>
+    <string name="download_started">%1$s をダウンロード中</string>
+    <string name="download_saved">ダウンロードに保存しました: %1$s</string>
+    <string name="download_failed">ダウンロードに失敗しました</string>
+</resources>

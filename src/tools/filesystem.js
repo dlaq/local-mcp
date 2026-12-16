@@ -8,11 +8,13 @@ import {
   open,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
   writeFile,
 } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -21,6 +23,7 @@ import { fastSearchCandidateFiles } from "../core/fast-search.js";
 import {
   extractStatMetadata,
   formatSearchMatchMeta,
+  isSkippedRelativePath,
   matchesExtensions,
   matchesFileType,
   matchesTimeFilters,
@@ -36,7 +39,6 @@ const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_SORT_CANDIDATES = 20000;
-const DEFAULT_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "__pycache__"]);
 
 function sha256Buffer(buf) {
   return createHash("sha256").update(buf).digest("hex");
@@ -50,6 +52,56 @@ async function sha256File(filePath) {
     stream.on("error", reject);
     stream.on("end", () => resolve(hash.digest("hex")));
   });
+}
+
+function normalizePathForCompare(rawPath) {
+  let clean = path.resolve(String(rawPath || ""));
+  const root = path.parse(clean).root;
+  while (clean.length > root.length && (clean.endsWith("/") || clean.endsWith("\\"))) {
+    clean = clean.slice(0, -1);
+  }
+  return process.platform === "win32" ? clean.toLowerCase() : clean;
+}
+
+async function resolveNormalizedComparePath(targetPath) {
+  const resolved = path.resolve(String(targetPath || ""));
+  try {
+    return normalizePathForCompare(await realpath(resolved));
+  } catch {
+    const parent = path.dirname(resolved);
+    try {
+      const realParent = await realpath(parent);
+      return normalizePathForCompare(path.join(realParent, path.basename(resolved)));
+    } catch {
+      return normalizePathForCompare(resolved);
+    }
+  }
+}
+
+function isSameOrSubPath(parentNorm, childNorm) {
+  if (!parentNorm || !childNorm) return false;
+  if (parentNorm === childNorm) return true;
+  const rel = path.relative(parentNorm, childNorm);
+  return Boolean(rel && rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+async function assertNotProtectedRootOrHome(targetPath, config, actionLabel) {
+  const targetNorm = await resolveNormalizedComparePath(targetPath);
+  const parsedRoot = normalizePathForCompare(path.parse(targetNorm).root);
+  if (targetNorm === parsedRoot) {
+    throw new Error(`Refusing to ${actionLabel} filesystem root "${targetPath}".`);
+  }
+  const homeNorm = await resolveNormalizedComparePath(os.homedir());
+  if (targetNorm === homeNorm) {
+    throw new Error(`Refusing to ${actionLabel} user home directory "${targetPath}".`);
+  }
+  const roots = Array.isArray(config?.state?.allowedRoots) ? config.state.allowedRoots : [];
+  for (const r of roots) {
+    const rootNorm = await resolveNormalizedComparePath(r);
+    if (targetNorm === rootNorm) {
+      throw new Error(`Refusing to ${actionLabel} authorized root directory "${targetPath}".`);
+    }
+  }
 }
 
 async function pathExists(targetPath) {
@@ -158,33 +210,56 @@ function matchesFilePattern(relPath, fileName, rawPattern) {
   return pattern.includes("/") ? re.test(relPath) : re.test(fileName) || re.test(relPath);
 }
 
-async function walkDirectory(dirPath, { maxDepth, includeHidden, maxEntries, assertPublicPath }) {
+function sliceUtf8ToBytes(str, maxBytes) {
+  const buf = Buffer.from(str, "utf8");
+  if (buf.length <= maxBytes) return str;
+  let end = maxBytes;
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return buf.subarray(0, end).toString("utf8");
+}
+
+async function walkDirectory(dirPath, { maxDepth, includeHidden, maxEntries, offset = 0, assertPublicPath }) {
   const entries = [];
+  const unreadableDirs = [];
+  let seenCount = 0;
   let truncated = false;
 
   async function visit(currentDir, depth) {
     if (truncated) return;
-    const dirents = await readdir(currentDir, { withFileTypes: true });
+    let dirents;
+    try {
+      dirents = await readdir(currentDir, { withFileTypes: true });
+    } catch (err) {
+      if (depth === 1) throw err;
+      const relDir = path.relative(dirPath, currentDir).replaceAll("\\", "/");
+      unreadableDirs.push({ path: relDir, error: err?.code || err?.message || "read_error" });
+      return;
+    }
     dirents.sort((a, b) => a.name.localeCompare(b.name));
     for (const dirent of dirents) {
       if (!includeHidden && dirent.name.startsWith(".")) continue;
-      if (entries.length >= maxEntries) {
+      const fullPath = path.join(currentDir, dirent.name);
+      try { assertPublicPath(fullPath); } catch { continue; }
+      if (seenCount >= offset + maxEntries) {
         truncated = true;
         return;
       }
-      const fullPath = path.join(currentDir, dirent.name);
-      try { assertPublicPath(fullPath); } catch { continue; }
       const relPath = path.relative(dirPath, fullPath).replaceAll("\\", "/");
       const type = dirent.isDirectory() ? "directory" : dirent.isSymbolicLink() ? "symlink" : "file";
-      entries.push({ name: dirent.name, path: relPath, type });
-      if (dirent.isDirectory() && depth < maxDepth) {
+      if (seenCount >= offset) {
+        entries.push({ name: dirent.name, path: relPath, type });
+      }
+      seenCount += 1;
+      if (dirent.isDirectory() && depth < maxDepth && !truncated) {
         await visit(fullPath, depth + 1);
       }
     }
   }
 
   await visit(dirPath, 1);
-  return { entries, truncated };
+  return { entries, truncated, unreadableDirs };
 }
 
 export function createFilesystemTools({ config, auth }) {
@@ -192,13 +267,15 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "list_directory",
       title: "List directory",
-      description: "List directory entries (depth 1-3).",
+      description: "List directory (depth 1-3).",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string" },
           depth: { type: "integer", minimum: 1, maximum: 3 },
           includeHidden: { type: "boolean" },
+          offset: { type: "integer", minimum: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 2000 },
         },
         additionalProperties: false,
       },
@@ -209,28 +286,46 @@ export function createFilesystemTools({ config, auth }) {
         const dirPath = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
         const depth = Math.min(Math.max(Number(args.depth ?? 1) || 1, 1), 3);
         const includeHidden = Boolean(args.includeHidden);
-        const { entries, truncated } = await walkDirectory(dirPath, {
+        const offset = Math.max(0, Math.trunc(Number(args.offset ?? 0) || 0));
+        const maxEntries = Math.min(
+          Math.max(Math.trunc(Number(args.limit ?? config.state.maxDirectoryEntries) || config.state.maxDirectoryEntries), 1),
+          2000
+        );
+        const { entries, truncated, unreadableDirs } = await walkDirectory(dirPath, {
           maxDepth: depth,
           includeHidden,
+          offset,
           assertPublicPath: config.assertPublicPath,
-          maxEntries: config.state.maxDirectoryEntries,
+          maxEntries,
         });
-        const payload = { root: dirPath, count: entries.length, truncated, entries };
+        const payload = {
+          root: dirPath,
+          offset,
+          limit: maxEntries,
+          count: entries.length,
+          truncated,
+          hasMore: truncated,
+          nextOffset: truncated ? offset + entries.length : null,
+          entries,
+          ...(unreadableDirs.length > 0
+            ? { unreadableDirs, warnings: [`Skipped ${unreadableDirs.length} unreadable subdirectory(s).`] }
+            : {}),
+        };
         return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "read_file",
       title: "Read file",
-      description: "Read UTF-8 (with 1-based offset/limit or startLine/endLine) or base64 file chunks.",
+      description: "Read file by 1-based startLine/endLine (or offset/limit) or raw byteOffset/maxBytes.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
           encoding: { type: "string", enum: ["utf8", "base64"] },
           maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-          offset: { type: "integer", minimum: 0, description: "1-based start line (utf8) or byte offset (base64)." },
-          limit: { type: "integer", minimum: 1, maximum: 2000, description: "Max lines (default 400)." },
+          offset: { type: "integer", minimum: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 2000 },
           byteOffset: { type: "integer", minimum: 0 },
           startLine: { type: "integer", minimum: 1 },
           endLine: { type: "integer", minimum: 1 },
@@ -283,8 +378,26 @@ export function createFilesystemTools({ config, auth }) {
           const totalLines = allLines.length;
 
           const startLine = Math.max(1, Number(args.startLine ?? args.offset ?? 1) || 1);
+          if (totalLines === 0 || startLine > totalLines) {
+            const payload = {
+              path: filePath,
+              encoding: "utf8",
+              size: info.size,
+              totalLines,
+              startLine: 0,
+              endLine: 0,
+              linesRead: 0,
+              bytesRead: 0,
+              nextLine: null,
+              eof: true,
+              truncated: false,
+              content: "",
+            };
+            return okResult("", payload);
+          }
+
           const requestedMaxLines = args.limit ?? args.maxLines;
-          const defaultLineCount = requestedMaxLines !== undefined ? Number(requestedMaxLines) : 400;
+          const defaultLineCount = requestedMaxLines !== undefined ? Number(requestedMaxLines) : 600;
           const defaultEnd =
             args.endLine !== undefined
               ? Number(args.endLine)
@@ -302,14 +415,22 @@ export function createFilesystemTools({ config, auth }) {
           const selected = [];
           let byteCount = 0;
           let truncatedByBytes = false;
+          let lineTruncated = false;
           let actualEnd = startLine - 1;
 
           for (let lineNum = startLine; lineNum <= cappedEnd; lineNum += 1) {
             const lineText = allLines[lineNum - 1] ?? "";
             const formatted = useLineNumbers ? `${lineNum}: ${lineText}` : lineText;
             const additionBytes = Buffer.byteLength(selected.length > 0 ? `\n${formatted}` : formatted, "utf8");
-            if (byteCount + additionBytes > byteLimit && selected.length > 0) {
+            if (byteCount + additionBytes > byteLimit) {
+              if (selected.length > 0) {
+                truncatedByBytes = true;
+                break;
+              }
+              selected.push(sliceUtf8ToBytes(formatted, byteLimit));
               truncatedByBytes = true;
+              lineTruncated = true;
+              actualEnd = lineNum;
               break;
             }
             selected.push(formatted);
@@ -318,19 +439,21 @@ export function createFilesystemTools({ config, auth }) {
           }
 
           const content = selected.join("\n");
-          const eof = actualEnd >= totalLines;
+          const eof = !lineTruncated && actualEnd >= totalLines;
           const truncated = truncatedByBytes || actualEnd < totalLines;
           const payload = {
             path: filePath,
             encoding: "utf8",
             size: info.size,
             totalLines,
-            startLine: totalLines === 0 ? 0 : Math.min(startLine, totalLines),
-            endLine: totalLines === 0 ? 0 : Math.max(0, actualEnd),
+            startLine,
+            endLine: Math.max(0, actualEnd),
             linesRead: selected.length,
             bytesRead: Buffer.byteLength(content, "utf8"),
+            nextLine: eof ? null : (lineTruncated ? actualEnd : actualEnd + 1),
             eof,
             truncated,
+            ...(lineTruncated ? { lineTruncated: true } : {}),
             content,
           };
           return okResult(content, payload);
@@ -382,7 +505,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "write_file",
       title: "Write file",
-      description: "Create, overwrite, or append UTF-8/base64 content to a file.",
+      description: "Create, overwrite (default mode), or append UTF-8/base64 file.",
       inputSchema: {
         type: "object",
         properties: {
@@ -434,7 +557,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "edit_file",
       title: "Edit file (partial replace)",
-      description: "Atomically apply old_string->new_string, edits[], or 1-based startLine/endLine replacements to a UTF-8 file.",
+      description: "Edit UTF-8 file via mutually-exclusive old_string/new_string, edits[], or 1-based startLine/endLine + content.",
       inputSchema: {
         type: "object",
         properties: {
@@ -460,7 +583,7 @@ export function createFilesystemTools({ config, auth }) {
             },
           },
           startLine: { type: "integer", minimum: 1 },
-          endLine: { type: "integer", minimum: 0, description: "Inclusive endLine (< startLine inserts before startLine)." },
+          endLine: { type: "integer", minimum: 0 },
           content: { type: "string" },
           dryRun: { type: "boolean" },
           control_pin: { type: "string" },
@@ -481,6 +604,26 @@ export function createFilesystemTools({ config, auth }) {
           throw new Error(`File size (${info.size} bytes) exceeds edit_file limit (${MAX_LINE_READ_FILE_BYTES} bytes).`);
         }
 
+        const hasSingleMode =
+          args.old_string !== undefined ||
+          args.new_string !== undefined ||
+          args.replace_all !== undefined ||
+          args.expected_replacements !== undefined;
+        const hasEditsMode = args.edits !== undefined;
+        const hasLineMode = args.startLine !== undefined || args.endLine !== undefined || args.content !== undefined;
+        const activeModeCount = [hasSingleMode, hasEditsMode, hasLineMode].filter(Boolean).length;
+        if (activeModeCount > 1) {
+          throw new Error(
+            "edit_file modes are mutually exclusive: use only one of old_string/new_string, edits[], or startLine/content."
+          );
+        }
+        if (hasSingleMode && args.old_string === undefined) {
+          throw new Error("old_string is required when using single-string replacement mode.");
+        }
+        if (args.endLine !== undefined && args.startLine === undefined) {
+          throw new Error("startLine is required when endLine is provided.");
+        }
+
         const original = await readFile(filePath, "utf8");
         const eol = detectEol(original);
         const totalLinesBefore = original === "" ? 0 : original.replace(/\r\n/g, "\n").split("\n").length;
@@ -488,7 +631,7 @@ export function createFilesystemTools({ config, auth }) {
         let totalReplacements = 0;
         let editsApplied = 0;
 
-        if (args.startLine !== undefined) {
+        if (hasLineMode) {
           if (args.content === undefined) {
             throw new Error("content is required when using startLine/endLine replacement.");
           }
@@ -501,6 +644,9 @@ export function createFilesystemTools({ config, auth }) {
           const endLine = args.endLine !== undefined ? Number(args.endLine) : startLine;
           if (startLine < 1 || startLine > lines.length + 1) {
             throw new Error(`startLine (${startLine}) is out of range (1..${lines.length + 1}).`);
+          }
+          if (endLine < startLine - 1) {
+            throw new Error(`endLine (${endLine}) must be >= startLine - 1 (${startLine - 1}).`);
           }
           if (endLine > lines.length) {
             throw new Error(`endLine (${endLine}) exceeds total lines (${lines.length}).`);
@@ -590,7 +736,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "apply_patch",
       title: "Apply patch",
-      description: "Atomically apply a multi-file '*** Begin Patch' or unified diff patch.",
+      description: "Apply '*** Begin Patch' or unified diff.",
       inputSchema: {
         type: "object",
         properties: {
@@ -618,7 +764,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description: "Stat, chunked base64 read/write, copy/move/delete, or HTTP(S) download/upload.",
+      description: "Stat, byte-chunk I/O, copy/move, permanent delete, or HTTP URL download/upload.",
       inputSchema: {
         type: "object",
         properties: {
@@ -652,6 +798,35 @@ export function createFilesystemTools({ config, auth }) {
       _meta: toolMeta("Running file transfer operation", "File transfer operation finished", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         const action = args.action;
+        const rejectDisallowedArgs = (keys) => {
+          const hit = keys.find((k) => args[k] !== undefined);
+          if (hit) {
+            throw new Error(`Parameter "${hit}" is not allowed for transfer_file action="${action}".`);
+          }
+        };
+
+        if (action === "stat" || action === "read_chunk") {
+          rejectDisallowedArgs(["destination", "dataBase64", "url", "overwrite", "recursive", "truncate"]);
+        } else if (action === "copy" || action === "move") {
+          rejectDisallowedArgs(["dataBase64", "url", "offset", "length", "truncate", "eof"]);
+        } else if (action === "delete") {
+          rejectDisallowedArgs([
+            "destination",
+            "dataBase64",
+            "url",
+            "offset",
+            "length",
+            "overwrite",
+            "truncate",
+            "eof",
+            "expectedChunkSha256",
+            "expectedFileSha256",
+            "method",
+            "multipartField",
+            "contentType",
+            "headers",
+          ]);
+        }
 
         if (action === "stat") {
           auth.requireReadAuth(authContext);
@@ -785,11 +960,25 @@ export function createFilesystemTools({ config, auth }) {
           }
           const srcPath = await config.resolveAllowedPath(args.path, { mustExist: true });
           const destPath = await config.resolveAllowedPath(args.destination, { mustExist: false });
+          const srcNorm = await resolveNormalizedComparePath(srcPath);
+          const destNorm = await resolveNormalizedComparePath(destPath);
+          if (srcNorm === destNorm) {
+            throw new Error(`Refusing to ${action} a path onto itself: "${srcPath}".`);
+          }
+          const srcInfo = await stat(srcPath);
+          if (srcInfo.isDirectory() && isSameOrSubPath(srcNorm, destNorm)) {
+            throw new Error(`Refusing to ${action} directory "${srcPath}" into its own subtree "${destPath}".`);
+          }
+          if (action === "move") {
+            await assertNotProtectedRootOrHome(srcPath, config, "move source");
+          }
           if (!args.overwrite && (await pathExists(destPath))) {
             throw new Error(`Destination "${destPath}" already exists. Set overwrite: true to replace it.`);
           }
+          if (args.overwrite && (await pathExists(destPath))) {
+            await assertNotProtectedRootOrHome(destPath, config, `${action} overwrite destination`);
+          }
           await mkdir(path.dirname(destPath), { recursive: true });
-          const srcInfo = await stat(srcPath);
 
           if (action === "copy") {
             if (srcInfo.isDirectory() && !args.recursive) {
@@ -823,6 +1012,7 @@ export function createFilesystemTools({ config, auth }) {
 
         if (action === "delete") {
           const targetPath = await config.resolveAllowedPath(args.path, { mustExist: true });
+          await assertNotProtectedRootOrHome(targetPath, config, "delete");
           const info = await stat(targetPath);
           if (info.isDirectory() && !args.recursive) {
             throw new Error(`Target "${targetPath}" is a directory. Set recursive: true to delete it.`);
@@ -953,11 +1143,17 @@ export function createFilesystemTools({ config, auth }) {
               redirect: "follow",
               signal: controller.signal,
             });
-            const responseTextRaw = await response.text().catch(() => "");
+            let responseBodyError = null;
+            const responseTextRaw = await response.text().catch((err) => {
+              responseBodyError = err instanceof Error ? err.message : String(err);
+              return "";
+            });
             if (!response.ok) {
-              throw new Error(`Upload failed with HTTP ${response.status} ${response.statusText}: ${responseTextRaw.slice(0, 300)}`);
+              const detail = responseBodyError ? `[body read failed: ${responseBodyError}]` : responseTextRaw.slice(0, 300);
+              throw new Error(`Upload failed with HTTP ${response.status} ${response.statusText}: ${detail}`);
             }
-            const responseText = responseTextRaw.length > 2000 ? `${responseTextRaw.slice(0, 2000)}... [truncated]` : responseTextRaw;
+            const responseTruncated = responseTextRaw.length > 2000;
+            const responseText = responseTruncated ? `${responseTextRaw.slice(0, 2000)}... [truncated]` : responseTextRaw;
             const payload = {
               ok: true,
               action,
@@ -968,6 +1164,8 @@ export function createFilesystemTools({ config, auth }) {
               bytesSent: fileBuf.length,
               sha256: fileSha256,
               responseText,
+              ...(responseTruncated ? { responseTruncated: true } : {}),
+              ...(responseBodyError ? { warnings: [`Failed to read response body: ${responseBodyError}`] } : {}),
             };
             return okResult(JSON.stringify(payload, null, 2), payload);
           } finally {
@@ -981,27 +1179,32 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Indexed search (Everything/mdfind/plocate) by pattern, content, extensions, type, time, depth, and sort.",
+      description: "Indexed search (skips worktrees/build/caches by default; filterDirs:false disables).",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string" },
-          pattern: { type: "string", description: "Glob or filename substring." },
-          query: { type: "string", description: "Content text or regex." },
+          pattern: { type: "string" },
+          query: { type: "string" },
           isRegex: { type: "boolean" },
           caseSensitive: { type: "boolean" },
           includeHidden: { type: "boolean" },
-          maxResults: { type: "integer", minimum: 1, maximum: 200 },
+          filterDirs: { type: "boolean" },
+          excludeDirs: {
+            type: "array",
+            items: { type: "string" },
+          },
+          maxResults: { type: "integer", minimum: 1, maximum: 500 },
+          offset: { type: "integer", minimum: 0 },
           extensions: {
             type: "array",
             items: { type: "string" },
-            description: "Extensions e.g. [\"pdf\",\"png\"].",
           },
           fileType: { type: "string", enum: ["file", "dir", "any"] },
-          modifiedAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          modifiedBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          createdAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          createdBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          modifiedAfter: { type: "string" },
+          modifiedBefore: { type: "string" },
+          createdAfter: { type: "string" },
+          createdBefore: { type: "string" },
           maxDepth: { type: "integer", minimum: 1 },
           sortBy: { type: "string", enum: ["relevance", "mtime", "ctime", "size", "name"] },
           sortOrder: { type: "string", enum: ["asc", "desc"] },
@@ -1014,8 +1217,10 @@ export function createFilesystemTools({ config, auth }) {
         auth.requireReadAuth(authContext);
         const searchOpts = normalizeSearchOptions(args);
         const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
-        const maxResults = Math.min(Math.max(Number(args.maxResults ?? 50) || 50, 1), 200);
+        const maxResults = Math.min(Math.max(Number(args.maxResults ?? 150) || 150, 1), 500);
+        const offset = Math.max(0, Math.trunc(Number(args.offset ?? 0) || 0));
         const includeHidden = Boolean(args.includeHidden);
+        const activeSkipDirs = searchOpts.skipDirs;
         const caseSensitive = Boolean(args.caseSensitive);
         const hasQuery = Boolean(searchOpts.query);
         const effectiveMaxDepth = searchOpts.maxDepth ?? Infinity;
@@ -1030,6 +1235,12 @@ export function createFilesystemTools({ config, auth }) {
         let truncated = false;
         let filesScanned = 0;
         let dirsVisited = 0;
+        let skippedDirs = 0;
+        let unreadableDirs = 0;
+        let unreadableFiles = 0;
+        let skippedLargeFiles = 0;
+        let contentHitsSeen = 0;
+        let fileHitsSeen = 0;
         let engine = "walk";
 
         async function scanFileForQuery(fullPath, relPath, existingMeta = null) {
@@ -1038,19 +1249,24 @@ export function createFilesystemTools({ config, auth }) {
             let info;
             try {
               info = await stat(fullPath);
-            } catch {
+            } catch (err) {
+              if (err?.code !== "ENOENT") unreadableFiles += 1;
               return;
             }
             meta = extractStatMetadata(info);
           }
           if (meta.isDirectory) return;
           if (!matchesTimeFilters(meta, searchOpts)) return;
-          if (meta.size > MAX_SEARCH_FILE_BYTES) return;
+          if (meta.size > MAX_SEARCH_FILE_BYTES) {
+            skippedLargeFiles += 1;
+            return;
+          }
 
           let buf;
           try {
             buf = await readFile(fullPath);
-          } catch {
+          } catch (err) {
+            if (err?.code !== "ENOENT") unreadableFiles += 1;
             return;
           }
           if (buf.includes(0)) return;
@@ -1066,6 +1282,8 @@ export function createFilesystemTools({ config, auth }) {
                 ? line.includes(searchOpts.query)
                 : line.toLowerCase().includes(queryLower);
             if (hit) {
+              contentHitsSeen += 1;
+              if (contentHitsSeen <= offset) continue;
               if (matches.length >= maxResults) {
                 truncated = true;
                 return;
@@ -1090,30 +1308,60 @@ export function createFilesystemTools({ config, auth }) {
           let dirents;
           try {
             dirents = await readdir(currentDir, { withFileTypes: true });
-          } catch {
+          } catch (err) {
+            if (depth === 1) throw err;
+            unreadableDirs += 1;
             return;
           }
           dirents.sort((a, b) => a.name.localeCompare(b.name));
 
           for (const dirent of dirents) {
             if (truncated || candidateLimitHit) return;
-            if (!includeHidden && (dirent.name.startsWith(".") || DEFAULT_SKIP_DIRS.has(dirent.name))) {
+            if (!includeHidden && dirent.name.startsWith(".")) {
               continue;
             }
             const fullPath = path.join(currentDir, dirent.name);
             try { config.assertPublicPath(fullPath); } catch { continue; }
             const relPath = path.relative(rootDir, fullPath).replaceAll("\\", "/");
-            const isDir = dirent.isDirectory();
-            const isFile = dirent.isFile();
+            if (dirent.isDirectory() && isSkippedRelativePath(relPath, true, activeSkipDirs)) {
+              skippedDirs += 1;
+              continue;
+            }
+            const isSymlink = dirent.isSymbolicLink();
+            let isDir = dirent.isDirectory();
+            let isFile = dirent.isFile();
+            let symlinkMeta = null;
+
+            if (isSymlink) {
+              try {
+                symlinkMeta = extractStatMetadata(await stat(fullPath));
+                isDir = symlinkMeta.isDirectory;
+                isFile = !isDir;
+              } catch (err) {
+                if (err?.code && err.code !== "ENOENT") unreadableFiles += 1;
+                continue;
+              }
+              if (isDir && isSkippedRelativePath(relPath, true, activeSkipDirs)) {
+                skippedDirs += 1;
+                continue;
+              }
+            }
 
             if ((isDir || isFile) && matchesFileType(isDir, searchOpts.fileType)) {
               const nameOk = matchesFilePattern(relPath, dirent.name, searchOpts.pattern)
                 && matchesExtensions(dirent.name, searchOpts.extensions);
               if (nameOk) {
-                let meta = null;
-                try {
-                  meta = extractStatMetadata(await stat(fullPath));
-                } catch {}
+                let meta = symlinkMeta;
+                if (!meta) {
+                  try {
+                    meta = extractStatMetadata(await stat(fullPath));
+                  } catch (err) {
+                    if (err?.code && err.code !== "ENOENT") unreadableFiles += 1;
+                    if (!searchOpts.hasTimeFilter && !searchOpts.needsStatForSort && !hasQuery) {
+                      meta = { isDirectory: isDir, mtimeMs: null, birthtimeMs: null, size: isDir ? 0 : null };
+                    }
+                  }
+                }
 
                 if (meta && matchesTimeFilters(meta, searchOpts)) {
                   if (!hasQuery) {
@@ -1124,11 +1372,14 @@ export function createFilesystemTools({ config, auth }) {
                         collectedCandidates.push({ path: relPath, fullPath, ...meta });
                       }
                     } else {
-                      if (matches.length >= maxResults) {
-                        truncated = true;
-                        return;
+                      fileHitsSeen += 1;
+                      if (fileHitsSeen > offset) {
+                        if (matches.length >= maxResults) {
+                          truncated = true;
+                          return;
+                        }
+                        matches.push({ path: relPath, fullPath, ...formatSearchMatchMeta(meta) });
                       }
-                      matches.push({ path: relPath, fullPath, ...formatSearchMatchMeta(meta) });
                     }
                   } else if (!meta.isDirectory) {
                     if (collectBeforeSort) {
@@ -1145,7 +1396,7 @@ export function createFilesystemTools({ config, auth }) {
               }
             }
 
-            if (isDir && depth < effectiveMaxDepth && dirsVisited < maxDirs) {
+            if (isDir && !isSymlink && depth < effectiveMaxDepth && dirsVisited < maxDirs) {
               await visit(fullPath, depth + 1, maxDirs);
             }
           }
@@ -1159,10 +1410,10 @@ export function createFilesystemTools({ config, auth }) {
             pattern: searchOpts.pattern,
           });
           if (!hasQuery) {
-            if (sorted.length > maxResults || candidateLimitHit) {
+            if (sorted.length > offset + maxResults || candidateLimitHit) {
               truncated = true;
             }
-            for (const item of sorted.slice(0, maxResults)) {
+            for (const item of sorted.slice(offset, offset + maxResults)) {
               matches.push({
                 path: item.path,
                 fullPath: item.fullPath,
@@ -1185,6 +1436,7 @@ export function createFilesystemTools({ config, auth }) {
               pattern: searchOpts.pattern,
               includeHidden,
               maxResults,
+              offset: hasQuery ? 0 : offset,
               forContentScan: hasQuery,
               fileType: searchOpts.fileType,
               extensions: searchOpts.extensions,
@@ -1198,13 +1450,13 @@ export function createFilesystemTools({ config, auth }) {
               needsFullSort: searchOpts.needsFullSort,
               assertPublicPath: (p) => config.assertPublicPath(p),
               matchesFilePattern,
-              skipDirs: DEFAULT_SKIP_DIRS,
+              skipDirs: activeSkipDirs,
               artifactDir: config.state.artifactDir,
               allowedRoots: config.state.allowedRoots,
             })
           : null;
 
-        if (fastRes && fastRes.matches.length > 0) {
+        if (fastRes && (fastRes.matches.length > 0 || (offset > 0 && !fastRes.authoritativeZero && fastRes.truncated === false && !hasQuery))) {
           engine = fastRes.engine;
           if (!hasQuery) {
             for (const item of fastRes.matches) {
@@ -1222,9 +1474,13 @@ export function createFilesystemTools({ config, auth }) {
             }
           }
         } else if (fastRes && fastRes.matches.length === 0) {
-          await visit(rootDir, 1, fastRes.authoritativeZero ? 150 : Infinity);
+          const dirCap = fastRes.authoritativeZero ? 150 : Infinity;
+          await visit(rootDir, 1, dirCap);
           await finalizeWalkCandidates();
-          if (matches.length === 0 && fastRes.authoritativeZero) {
+          if (Number.isFinite(dirCap) && dirsVisited >= dirCap && !truncated) {
+            truncated = true;
+          }
+          if (matches.length === 0 && fastRes.authoritativeZero && !truncated) {
             engine = fastRes.engine;
           }
         } else {
@@ -1232,14 +1488,28 @@ export function createFilesystemTools({ config, auth }) {
           await finalizeWalkCandidates();
         }
 
+        const totalUnreadableFiles = unreadableFiles + (fastRes?.unreadableFiles || 0);
+        const warnings = [];
+        if (unreadableDirs > 0) warnings.push(`Skipped ${unreadableDirs} unreadable subdirectory(s).`);
+        if (totalUnreadableFiles > 0) warnings.push(`Skipped ${totalUnreadableFiles} unreadable file(s).`);
+        if (skippedLargeFiles > 0) warnings.push(`Skipped ${skippedLargeFiles} file(s) exceeding ${MAX_SEARCH_FILE_BYTES} bytes during content scan.`);
+
         const payload = {
           root: rootDir,
           mode: hasQuery ? "content" : "files",
           engine,
+          filterDirs: searchOpts.filterDirs,
+          ...(skippedDirs > 0 ? { skippedDirs } : {}),
           filesScanned,
+          offset,
           count: matches.length,
           truncated,
+          hasMore: truncated,
+          nextOffset: truncated ? offset + matches.length : null,
           matches,
+          ...(warnings.length > 0
+            ? { warnings, skipped: { unreadableDirs, unreadableFiles: totalUnreadableFiles, skippedLargeFiles } }
+            : {}),
         };
         return okResult(JSON.stringify(payload), payload);
       },

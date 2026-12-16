@@ -1,7 +1,6 @@
 node_modules/
 .env
 .env.*
-!.env.example
 GUIDE.md
 .bin/
 bin/
@@ -11,7 +10,13 @@ bin/
 .desktop-runtime/
 dist-release/
 desktop/renderer-dist/
+src/ui/public-dist/
 desktop/.generated/
 npm-debug.log*
 .DS_Store
 Thumbs.db
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/web/

@@ -5,6 +5,115 @@ export const VALID_FILE_TYPES = new Set(["file", "dir", "any"]);
 export const VALID_SORT_BY = new Set(["relevance", "mtime", "ctime", "size", "name"]);
 export const VALID_SORT_ORDER = new Set(["asc", "desc"]);
 
+export const DEFAULT_SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".hg",
+  ".svn",
+  "worktrees",
+  ".worktrees",
+  "dist",
+  "dist-release",
+  "build",
+  ".next",
+  ".nuxt",
+  ".svelte-kit",
+  ".turbo",
+  ".parcel-cache",
+  "coverage",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  "target",
+  ".gradle",
+  ".cache",
+  "GPUCache",
+  "GrShaderCache",
+  "ShaderCache",
+  "Code Cache",
+]);
+
+export const DEFAULT_EVERYTHING_PUSHDOWN_SKIP_DIRS = [
+  "node_modules",
+  ".git",
+  "worktrees",
+  ".worktrees",
+  "dist",
+  "dist-release",
+  "build",
+  ".next",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "target",
+  ".cache",
+  "GPUCache",
+  "Code Cache",
+];
+
+export function normalizeExcludeDirs(rawExcludeDirs) {
+  if (rawExcludeDirs === undefined || rawExcludeDirs === null) return [];
+  const list = Array.isArray(rawExcludeDirs) ? rawExcludeDirs : [rawExcludeDirs];
+  const seen = new Set();
+  const normalized = [];
+  for (const item of list) {
+    let name = String(item ?? "").trim().replaceAll("\\", "/").replace(/\/+/g, "/");
+    while (name.startsWith("./")) {
+      name = name.slice(2);
+    }
+    name = name.replace(/^\/+|\/+$/g, "").trim();
+    if (!name || name === "." || name === "..") continue;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    normalized.push(name);
+  }
+  return normalized;
+}
+
+export function resolveActiveSkipDirs({ filterDirs = true, excludeDirs = [] } = {}) {
+  const active = filterDirs !== false ? new Set(DEFAULT_SKIP_DIRS) : new Set();
+  for (const extra of normalizeExcludeDirs(excludeDirs)) {
+    active.add(extra);
+  }
+  return active;
+}
+
+const lowerSkipDirsCache = new WeakMap();
+
+function getLowerSkipDirs(skipDirs) {
+  const cached = lowerSkipDirsCache.get(skipDirs);
+  if (cached && cached.size === skipDirs.size) return cached.set;
+  const lower = new Set();
+  for (const entry of skipDirs) {
+    lower.add(String(entry).toLowerCase());
+  }
+  lowerSkipDirsCache.set(skipDirs, { size: skipDirs.size, set: lower });
+  return lower;
+}
+
+export function isSkippedRelativePath(relPath, isDirectory, skipDirs) {
+  if (!relPath || !skipDirs || skipDirs.size === 0) return false;
+  const norm = String(relPath).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  if (!norm) return false;
+  const parts = norm.split("/");
+  const dirBound = isDirectory ? parts.length : parts.length - 1;
+  const caseInsensitive = process.platform === "win32";
+  const checkSet = caseInsensitive ? getLowerSkipDirs(skipDirs) : skipDirs;
+  let prefix = "";
+  for (let i = 0; i < dirBound; i += 1) {
+    const rawSeg = parts[i];
+    if (!rawSeg) continue;
+    const seg = caseInsensitive ? rawSeg.toLowerCase() : rawSeg;
+    if (checkSet.has(seg)) return true;
+    prefix = prefix ? `${prefix}/${seg}` : seg;
+    if (prefix.includes("/") && checkSet.has(prefix)) return true;
+  }
+  return false;
+}
+
 const RELATIVE_TIME_RE = /^(-)?(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mon|month|months|y|yr|yrs|year|years)(?:\s+ago)?$/i;
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
@@ -116,6 +225,9 @@ export function normalizeSearchOptions(args = {}, { nowMs = Date.now() } = {}) {
   const extensions = normalizeExtensions(args.extensions);
   const fileType = normalizeFileType(args.fileType);
   const hasExplicitFileType = args.fileType !== undefined && args.fileType !== null && args.fileType !== "";
+  const filterDirs = args.filterDirs === undefined ? true : Boolean(args.filterDirs);
+  const excludeDirs = normalizeExcludeDirs(args.excludeDirs);
+  const skipDirs = resolveActiveSkipDirs({ filterDirs, excludeDirs });
 
   const modifiedAfterMs = parseTimeFilter(args.modifiedAfter, "modifiedAfter", { boundary: "after", nowMs });
   const modifiedBeforeMs = parseTimeFilter(args.modifiedBefore, "modifiedBefore", { boundary: "before", nowMs });
@@ -185,6 +297,9 @@ export function normalizeSearchOptions(args = {}, { nowMs = Date.now() } = {}) {
     query,
     extensions,
     fileType,
+    filterDirs,
+    excludeDirs,
+    skipDirs,
     modifiedAfterMs,
     modifiedBeforeMs,
     createdAfterMs,
@@ -309,7 +424,7 @@ export async function enrichEntryMetadata(entry) {
       isDirectory: Boolean(entry.isDirectory),
       mtimeMs: Number.isFinite(entry.mtimeMs) ? entry.mtimeMs : null,
       birthtimeMs: Number.isFinite(entry.birthtimeMs) ? entry.birthtimeMs : null,
-      size: Number.isFinite(entry.size) ? entry.size : 0,
+      size: Number.isFinite(entry.size) ? entry.size : (entry.isDirectory ? 0 : null),
     };
   }
 }
@@ -345,7 +460,7 @@ export function formatSearchMatchMeta(entry) {
   return {
     mtime: toIsoOrNull(entry?.mtimeMs),
     birthtime: toIsoOrNull(entry?.birthtimeMs),
-    size: Number.isFinite(entry?.size) ? entry.size : 0,
+    size: Number.isFinite(entry?.size) ? entry.size : (entry?.isDirectory ? 0 : null),
     isDirectory: Boolean(entry?.isDirectory),
   };
 }

@@ -5,8 +5,8 @@ import { execFileSync } from "node:child_process";
 import { entry, home } from "./runtime.js";
 
 export function service(command, t) {
-  if (process.platform !== "linux") throw Error(t("Linux systemd required", "需要 Linux systemd"));
-  const ctl = (...args) => execFileSync("systemctl", ["--user", ...args], { stdio: "inherit" });
+  if (process.platform !== "linux") throw Error(t("Linux systemd required", "需要 Linux systemd", "Linux systemd が必要です"));
+  const ctl = (...args) => execFileSync("systemctl", ["--user", ...args], { stdio: "inherit", windowsHide: true });
   ctl("show", "--property=Version");
   const unit = "localmcp-cli.service";
   const dir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "systemd", "user");
@@ -18,7 +18,7 @@ export function service(command, t) {
     ctl("disable", "--now", unit);
     fs.unlinkSync(target);
   } else {
-    if (!fs.existsSync(path.join(home, "cli.json"))) throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP"));
+    if (!fs.existsSync(path.join(home, "cli.json"))) throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP", "先に LocalMCP を一度起動してください"));
     const quote = value => '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", "$$") + '"';
     const pathParts = [
       path.dirname(process.execPath),

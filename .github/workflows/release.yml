@@ -2,12 +2,14 @@ name: Release
 
 on:
   push:
+    branches:
+      - preview
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run only: build Ubuntu packages and upload Actions artifacts without creating or modifying GitHub Release"
+        description: "Dry run only: build installers, run E2E upgrade gates, and upload Actions artifacts without publishing"
         type: boolean
         default: true
       tag:
@@ -21,7 +23,7 @@ on:
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/preview' }}
 
 permissions:
   contents: read
@@ -31,21 +33,99 @@ env:
   RELEASE_FORCE_PINNED_BINS: "1"
 
 jobs:
+  preflight:
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Verify Tag & Version Consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Assert git tag matches package.json and version.json
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          VJ_VER="$(node -p "require('./version.json').version")"
+          if [ "$PKG_VER" != "$VJ_VER" ]; then
+            echo "Version drift: package.json ($PKG_VER) != version.json ($VJ_VER)" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            EXPECTED_TAG="v${PKG_VER}"
+            if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+              echo "Tag mismatch: pushed tag '${GITHUB_REF_NAME}' != expected '${EXPECTED_TAG}'" >&2
+              exit 1
+            fi
+          elif [ "${DRY_RUN}" = "false" ] && [ -n "${INPUT_TAG}" ]; then
+            EXPECTED_TAG="v${PKG_VER}"
+            if [ "${INPUT_TAG}" != "${EXPECTED_TAG}" ]; then
+              echo "Input tag mismatch: '${INPUT_TAG}' != expected '${EXPECTED_TAG}'" >&2
+              exit 1
+            fi
+          fi
+          echo "Preflight version consistency OK: v${PKG_VER}"
+
+  pack-npm:
+    needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Pack & Verify npm CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install dependencies (for Web UI bundle & checks)
+        run: npm ci --ignore-scripts
+      - name: Build Desktop UI & Web UI bundle
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+      - name: Check syntax & version consistency
+        run: npm run check
+      - name: Prepare CLI package
+        id: cli
+        run: echo "dir=$(node scripts/pack-npm.js)" >> "$GITHUB_OUTPUT"
+      - name: Create & smoke-test verified CLI tarball
+        working-directory: ${{ steps.cli.outputs.dir }}
+        run: |
+          set -euo pipefail
+          npm pack --dry-run
+          mkdir -p "$GITHUB_WORKSPACE/npm-out"
+          npm pack --pack-destination "$GITHUB_WORKSPACE/npm-out"
+          TGZ_FILE="$(ls "$GITHUB_WORKSPACE/npm-out"/*.tgz | head -n 1)"
+          TEST_PREFIX="$(mktemp -d)"
+          npm install --prefix "$TEST_PREFIX" --no-audit --no-fund "$TGZ_FILE"
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --version
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --help >/dev/null
+          rm -rf "$TEST_PREFIX"
+      - name: Upload packed CLI tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-npm
+          path: npm-out/*.tgz
+          retention-days: 14
+          if-no-files-found: error
+
   build-ubuntu:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build Ubuntu 24.04 x64 (.deb + AppImage + Hot-Patch) & Publish Release
+    needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build Ubuntu 24.04 x64 (.deb + AppImage)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       - name: Install dependencies
@@ -55,13 +135,14 @@ jobs:
 
       - name: Syntax check and run tests
         run: |
+          npm run desktop:ui
+          npm run ui:web
           npm run check
           npm test
 
-      - name: Build Ubuntu 24.04 .deb, .AppImage & Hot-Patch bundle
+      - name: Build Ubuntu 24.04 .deb & .AppImage
         run: |
           npm run desktop:release-linux
-          node scripts/build-hot-patch.mjs
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -75,8 +156,6 @@ jobs:
           VER="$(node -p "require('./package.json').version")"
           DEB_PATH="dist-release/LocalMCP-${VER}-linux-amd64.deb"
           APPIMAGE_PATH="dist-release/LocalMCP-${VER}-linux-x64.AppImage"
-          PATCH_ZIP="dist-release/patch-LocalMCP-${VER}-app-patch.zip"
-          PATCH_MANIFEST="dist-release/patch-manifest.json"
 
           for ART in "$DEB_PATH" "$APPIMAGE_PATH"; do
             test -f "$ART"
@@ -87,8 +166,6 @@ jobs:
             fi
             echo "OK: $ART ($SIZE bytes)"
           done
-          test -f "$PATCH_ZIP"
-          test -f "$PATCH_MANIFEST"
 
           UNPACKED_DIR="dist-release/linux-unpacked"
           test -d "$UNPACKED_DIR"
@@ -123,22 +200,436 @@ jobs:
           rm -f "$DEB_CONTENTS_FILE"
 
           mkdir -p release-out
-          cp "$DEB_PATH" "$APPIMAGE_PATH" "$PATCH_ZIP" "$PATCH_MANIFEST" release-out/
+          cp "$DEB_PATH" "$APPIMAGE_PATH" release-out/
           cp "$DEB_PATH" "release-out/LocalMCP-linux-amd64.deb"
           cp "$APPIMAGE_PATH" "release-out/LocalMCP-linux-x64.AppImage"
-          (cd release-out && sha256sum LocalMCP-* patch-* > SHA256SUMS.txt)
+          (cd release-out && sha256sum LocalMCP-* > SHA256SUMS.txt)
           cat release-out/SHA256SUMS.txt
 
       - name: Upload Ubuntu release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-ubuntu
           path: release-out/*
           retention-days: 14
           if-no-files-found: error
 
-      - name: Publish Ubuntu Release to GitHub
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+  build-windows:
+    needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build & E2E-Verify Windows x64 (MSI & Portable)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          npm test
+
+      - name: Build Windows MSI and Portable ZIP
+        run: npm run desktop:release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify Windows artifacts, detached updater, and portable and MSI upgrades
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
+          $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
+          $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
+
+          foreach ($p in @($setupPath, $zipPath)) {
+            if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
+            $size = (Get-Item $p).Length
+            if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
+            Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
+          }
+
+          $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
+          $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
+          & $cfBin --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
+          if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
+            throw "Bundled Everything.exe missing or invalid"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            $required = @(
+              "LocalMCP.exe",
+              "portable.flag",
+              "resources/bin/cloudflared.exe",
+              "resources/bin/Everything.exe",
+              "resources/bin/everything-LICENSE.txt",
+              "resources/app/desktop/migration.cjs",
+              "resources/app/desktop/hot-updater.cjs",
+              "resources/app/src/server.js"
+            )
+            foreach ($suffix in $required) {
+              if (-not ($entries | Where-Object { $_.EndsWith("/$suffix") })) {
+                throw "Portable ZIP missing required entry: $suffix"
+              }
+            }
+            foreach ($forbidden in @("GUIDE.md", ".env")) {
+              if ($entries | Where-Object { $_.EndsWith("/$forbidden") }) {
+                throw "Portable ZIP contains forbidden private file: $forbidden"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          node scripts/verify-release-e2e.mjs `
+            --platform win32 `
+            --app-dir (Join-Path $unpackedDir "resources\app") `
+            --exe (Join-Path $unpackedDir "LocalMCP.exe") `
+            --portable-zip $zipPath `
+            --msi $setupPath `
+            --test-msi-upgrade
+
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          Copy-Item $setupPath -Destination "release-out/"
+          Copy-Item $zipPath -Destination "release-out/"
+          Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64.msi"
+          Copy-Item $zipPath -Destination "release-out/LocalMCP-win-x64-portable.zip"
+          node scripts/pack-app-delta.mjs --app-dir (Join-Path $unpackedDir "resources\app") --out-dir "release-out"
+          $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
+          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
+          Get-Content "release-out/SHA256SUMS-win.txt"
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  build-macos:
+    needs: [preflight]
+    if: ${{ github.repository == 'ssesweb/local-mcp' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
+    runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          clean: true
+
+      - name: Clean stale build artifacts on self-hosted runner
+        run: rm -rf dist-release release-out publish-assets
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          TEST_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TEST_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$TEST_HOME" \
+            XDG_CONFIG_HOME="$TEST_HOME/.config" \
+            LOCALMCP_STATE_DIR="$TEST_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            npm test
+
+      - name: Build macOS arm64 DMG & ZIP
+        run: npm run desktop:release-mac
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify macOS artifacts, bundled binaries, and packaged server boot
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "Runner arch: $ARCH"
+          test "$ARCH" = "arm64"
+          VER="$(node -p "require('./package.json').version")"
+          DMG_PATH="dist-release/LocalMCP-${VER}-mac-arm64.dmg"
+          ZIP_PATH="dist-release/LocalMCP-${VER}-mac-arm64.zip"
+          for ART in "$DMG_PATH" "$ZIP_PATH"; do
+            test -f "$ART"
+            SIZE="$(stat -f%z "$ART")"
+            if [ "$SIZE" -lt 41943040 ]; then
+              echo "macOS artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              exit 1
+            fi
+            echo "OK: $ART ($SIZE bytes)"
+          done
+
+          APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_DIR"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
+          BIN_DIR="$APP_DIR/Contents/Resources/bin"
+          for bin in cloudflared; do
+            test -x "$BIN_DIR/$bin"
+            INFO="$(file "$BIN_DIR/$bin")"
+            echo "$INFO"
+            echo "$INFO" | grep -qi "arm64"
+            "$BIN_DIR/$bin" --version
+          done
+
+          for forbidden in GUIDE.md .env; do
+            if [ -e "$APP_DIR/Contents/Resources/app/$forbidden" ]; then
+              echo "Forbidden private file packaged in macOS app: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          APP_EXE="$(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n 1)"
+          test -n "$APP_EXE"
+          E2E_HOME="$(mktemp -d)"
+          trap 'rm -rf "$E2E_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$E2E_HOME" \
+            XDG_CONFIG_HOME="$E2E_HOME/.config" \
+            LOCALMCP_STATE_DIR="$E2E_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            node scripts/verify-release-e2e.mjs \
+              --platform darwin \
+              --app-dir "$APP_DIR/Contents/Resources/app" \
+              --exe "$APP_EXE"
+
+          mkdir -p release-out
+          cp "$DMG_PATH" "$ZIP_PATH" release-out/
+          cp "$DMG_PATH" "release-out/LocalMCP-mac-arm64.dmg"
+          (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
+          cat release-out/SHA256SUMS-mac.txt
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  build-android:
+    needs: [preflight]
+    if: ${{ github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Build & Verify Android Stable APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Node dependencies & sync embedded web assets
+        run: |
+          npm ci
+          npm run ui:web
+          node scripts/sync-android-assets.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare APK signing keystore & stable version metadata
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          STABLE_CODE="$(node scripts/generate-android-version.mjs --compute-stable-code "${PKG_VER}")"
+          echo "ANDROID_VERSION_NAME=${PKG_VER}" >> "${GITHUB_ENV}"
+          echo "ANDROID_VERSION_CODE=${STABLE_CODE}" >> "${GITHUB_ENV}"
+          echo "ANDROID_UPDATE_CHANNEL=stable" >> "${GITHUB_ENV}"
+          echo "version_name=${PKG_VER}" >> "${GITHUB_OUTPUT}"
+          echo "version_code=${STABLE_CODE}" >> "${GITHUB_OUTPUT}"
+
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP Stable, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Assemble Release APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK size (< 8MB), signature, checksums & android-version.json
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+          VER: ${{ steps.signing.outputs.version_name }}
+          VER_CODE: ${{ steps.signing.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Release APK not found at ${RAW_APK}" >&2
+            exit 1
+          fi
+          OUT_APK="release-out/LocalMCP-android.apk"
+          VER_APK="release-out/LocalMCP-${VER}-android.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+          cp "${RAW_APK}" "${VER_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((8 * 1024 * 1024))
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (8 MB)" >&2
+            exit 1
+          fi
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+          fi
+
+          (cd release-out && sha256sum "LocalMCP-${VER}-android.apk" "LocalMCP-android.apk" > SHA256SUMS-android.txt)
+          cat release-out/SHA256SUMS-android.txt
+
+          node scripts/generate-android-version.mjs \
+            --channel stable \
+            --version-code "${VER_CODE}" \
+            --version-name "${VER}" \
+            --apk "${OUT_APK}" \
+            --apk-name "LocalMCP-android.apk" \
+            --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/v${VER}/LocalMCP-android.apk" \
+            --out "release-out/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel stable \
+            --manifest "release-out/android-version.json" \
+            --apk "${OUT_APK}"
+          cat release-out/android-version.json
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-release.jks"
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-android
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-release:
+    needs: [preflight, pack-npm, build-windows, build-macos, build-android, build-ubuntu]
+    if: ${{ always() && needs.preflight.result == 'success' && needs.pack-npm.result == 'success' && needs.build-windows.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && needs.build-android.result == 'success' && needs.build-ubuntu.result == 'success' && github.ref != 'refs/heads/preview' && !(startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')) && !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    name: Atomic Publish (GitHub Release + Merged Checksums + npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: verified-artifacts
+
+      - name: Merge checksums & atomically publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -154,28 +645,76 @@ jobs:
             TAG_NAME="v${PKG_VER}"
           fi
 
-          node scripts/format-release-notes.mjs --tag "$TAG_NAME" --sums "release-out/SHA256SUMS.txt" --out "release-notes.md"
+          mkdir -p publish-assets
+          cp verified-artifacts/release-windows/* publish-assets/
+          cp verified-artifacts/release-android/* publish-assets/
+          cp verified-artifacts/release-ubuntu/* publish-assets/
+          if [ -d verified-artifacts/release-macos ]; then
+            cp verified-artifacts/release-macos/* publish-assets/
+          fi
+
+          checksum_files=(publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-android.txt publish-assets/SHA256SUMS.txt)
+          if [ -f publish-assets/SHA256SUMS-mac.txt ]; then checksum_files+=(publish-assets/SHA256SUMS-mac.txt); fi
+          cat "${checksum_files[@]}" \
+            | tr -d '\r' \
+            | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
+            | sort -k2 > publish-assets/SHA256SUMS.merged.txt
+          mv publish-assets/SHA256SUMS.merged.txt publish-assets/SHA256SUMS.txt
+          rm -f publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt publish-assets/SHA256SUMS-android.txt
+          cat publish-assets/SHA256SUMS.txt
+
+          (
+            cd publish-assets
+            sha256sum -c SHA256SUMS.txt
+            for f in LocalMCP-*; do
+              grep -Eq "^[0-9a-f]{64}  ${f}$" SHA256SUMS.txt || { echo "Missing checksum entry for $f" >&2; exit 1; }
+            done
+          )
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel stable \
+            --manifest publish-assets/android-version.json \
+            --apk publish-assets/LocalMCP-android.apk
+
+          node scripts/format-release-notes.mjs \
+            --tag "$TAG_NAME" \
+            --sums "publish-assets/SHA256SUMS.txt" \
+            --out "release-notes.md"
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" release-out/* --clobber
-            gh release edit "$TAG_NAME" --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md"
+            gh release upload "$TAG_NAME" publish-assets/* --clobber
+            gh release edit "$TAG_NAME" --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md" --draft=false --latest
           else
-            gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md"
+            gh release create "$TAG_NAME" publish-assets/* --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md" --latest
           fi
+
           node scripts/prune-old-releases.mjs --apply --active-version "$PKG_VER"
+
+      - name: Publish verified CLI tarball to npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-artifacts/release-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "localmcp-cli@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PKG_VER} is already published on npm; skipping publish."
+            exit 0
+          fi
+          npm publish "$TGZ_PATH" --provenance --access public
 
   sync-latest-aliases:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}
-    name: Sync Unversioned Ubuntu Latest-Download Aliases
-    runs-on: ubuntu-24.04
+    name: Sync Unversioned Latest-Download Aliases
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Backfill unversioned Ubuntu alias assets to GitHub Release
+      - name: Backfill unversioned alias assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -187,11 +726,114 @@ jobs:
           VER="${TAG_NAME#v}"
           mkdir -p alias-tmp
           gh release download "$TAG_NAME" -D alias-tmp \
+            -p "LocalMCP-${VER}-win-x64.msi" \
+            -p "LocalMCP-${VER}-win-x64-portable.zip" \
             -p "LocalMCP-${VER}-linux-amd64.deb" \
             -p "LocalMCP-${VER}-linux-x64.AppImage"
+          mv "alias-tmp/LocalMCP-${VER}-win-x64.msi" "alias-tmp/LocalMCP-win-x64.msi"
+          mv "alias-tmp/LocalMCP-${VER}-win-x64-portable.zip" "alias-tmp/LocalMCP-win-x64-portable.zip"
           mv "alias-tmp/LocalMCP-${VER}-linux-amd64.deb" "alias-tmp/LocalMCP-linux-amd64.deb"
           mv "alias-tmp/LocalMCP-${VER}-linux-x64.AppImage" "alias-tmp/LocalMCP-linux-x64.AppImage"
-          gh release upload "$TAG_NAME" \
-            "alias-tmp/LocalMCP-linux-amd64.deb" \
-            "alias-tmp/LocalMCP-linux-x64.AppImage" \
-            --clobber
+          if gh release download "$TAG_NAME" -D alias-tmp -p "LocalMCP-${VER}-mac-arm64.dmg"; then
+            mv "alias-tmp/LocalMCP-${VER}-mac-arm64.dmg" "alias-tmp/LocalMCP-mac-arm64.dmg"
+          fi
+          alias_files=(
+            "alias-tmp/LocalMCP-win-x64.msi"
+            "alias-tmp/LocalMCP-win-x64-portable.zip"
+            "alias-tmp/LocalMCP-linux-amd64.deb"
+            "alias-tmp/LocalMCP-linux-x64.AppImage"
+          )
+          if [ -f "alias-tmp/LocalMCP-mac-arm64.dmg" ]; then
+            alias_files+=("alias-tmp/LocalMCP-mac-arm64.dmg")
+          fi
+          gh release upload "$TAG_NAME" "${alias_files[@]}" --clobber
+
+  preview-pipeline:
+    if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
+    name: Preview Phased Release (4 Platforms + Archive & Rolling GitHub Pre-release)
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/preview-release.yml
+    with:
+      version_base: "0.3.0"
+      prerelease_stage: "beta"
+      prerelease_version: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+      targets: "all"
+      dry_run: false
+    secrets: inherit
+
+  publish-preview-npm:
+    needs: [preview-pipeline]
+    if: ${{ always() && needs.preview-pipeline.result == 'success' && needs.preview-pipeline.outputs.run_npm == 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/preview' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-'))) }}
+    name: Publish Verified CLI to npm (@preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Download verified CLI preview tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-npm
+          path: verified-preview-npm
+
+      - name: Publish verified CLI preview tarball to npm (@preview only)
+        env:
+          PREVIEW_VERSION: ${{ needs.preview-pipeline.outputs.preview_version }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-preview-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+          TGZ_PATH="$(realpath "$TGZ_PATH")"
+
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version to npm @preview: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
+
+          TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
+          if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
+            echo "Tarball metadata mismatch: got '${TAR_META}', expected 'localmcp-cli@${PREVIEW_VERSION}'" >&2
+            exit 1
+          fi
+
+          if npm view "localmcp-cli@${PREVIEW_VERSION}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PREVIEW_VERSION} is already published on npm; skipping publish."
+          elif [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "$TMP_NPMRC"
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public --userconfig "$TMP_NPMRC"
+          else
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public
+          fi
+
+          PROPAGATED=0
+          for attempt in 1 2 3 4 5 6; do
+            DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-(alpha|beta|rc|preview)\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a prerelease version!" >&2
+              echo "$DIST_TAGS" >&2
+              exit 1
+            fi
+            if echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
+              echo "$DIST_TAGS"
+              PROPAGATED=1
+              break
+            fi
+            echo "Waiting for npm registry propagation of preview: ${PREVIEW_VERSION} (attempt ${attempt}/6)..."
+            sleep 10
+          done
+          if [ "$PROPAGATED" != "1" ]; then
+            echo "npm publish succeeded with --tag preview; registry async processing is still propagating."
+            npm dist-tag ls localmcp-cli || true
+          fi

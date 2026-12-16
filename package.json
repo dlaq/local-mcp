@@ -1,17 +1,17 @@
 {
   "name": "local-mcp",
-  "version": "0.1.0-beta",
+  "version": "0.2.11",
   "private": false,
   "license": "Apache-2.0",
   "author": "Tong Li (https://www.quietphoenix.top)",
   "type": "module",
   "main": "desktop/main.cjs",
-  "description": "LocalMCP (本地智控) - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
+  "description": "LocalMCP - Guarded stateless MCP server and cross-platform desktop client with smart tunneling and cross-agent orchestration.",
   "repository": {
     "type": "git",
     "url": "https://github.com/dlaq/local-mcp.git"
   },
-  "homepage": "https://github.com/dlaq/local-mcp#readme",
+  "homepage": "https://localmcp.net",
   "bugs": {
     "url": "https://github.com/dlaq/local-mcp/issues"
   },
@@ -28,27 +28,36 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "desktop": "electron desktop/main.cjs",
-    "desktop:ui": "vite build --config vite.desktop.config.mjs",
+    "desktop:ui": "vite build --config desktop/build/vite.config.mjs",
+    "ui:markdown": "node scripts/build-ui-markdown.mjs",
+    "ui:web": "node scripts/build-web-ui.mjs",
+    "android:sync": "node scripts/sync-android-assets.mjs",
     "desktop:silent": "electron desktop/main.cjs --silent",
     "desktop:smoke": "electron desktop/main.cjs --smoke-test",
-    "desktop:release": "node desktop/build-release.cjs",
-    "desktop:release-mac": "node desktop/build-release-mac.cjs",
-    "desktop:release-linux": "node desktop/build-release-linux.cjs",
+    "desktop:sync": "node scripts/sync-installed-desktop.mjs",
+    "desktop:release": "node desktop/build/build-release.cjs",
+    "desktop:release-linux": "node desktop/build/build-release-linux.cjs",
+    "desktop:release-mac": "node desktop/build/build-release-mac.cjs",
     "pack:npm": "node scripts/pack-npm.js",
-    "test": "node --test scripts/backend.test.js scripts/cli.test.js",
+    "test": "node --test --test-concurrency=2 scripts/ui-layout-gate.test.js scripts/backend.test.js scripts/cli.test.js scripts/acp.test.js scripts/sessions-perf.test.js scripts/ui-workbench-files-snap.test.js scripts/media-preview.test.js scripts/ui-markdown.test.js scripts/ui-cache-bust.test.js scripts/ui-attachments.test.js scripts/tests/deeplink-samesite-auth.test.js scripts/ui-workbench-upgrades.test.js scripts/ui-workbench-perf-sse-stop-model.test.js scripts/ui-code-editor.test.js scripts/ui-env-secret.test.js scripts/tests/mobile-optimistic-weak-net.test.js scripts/install-ps1.test.js scripts/tests/providers-modules.test.js scripts/tests/sessions-modules.test.js scripts/tests/device-id.test.js scripts/tests/mobile-back-and-swipe-nav.test.js scripts/tests/search-dir-filter.test.js scripts/tests/desktop-boot-circuit.test.js scripts/tests/boot-recovery-guard.test.js scripts/tests/hot-updater.test.js scripts/tests/pane-scroll-gesture-anchor.test.js scripts/tests/tunnel-lease.test.js scripts/tests/shell-lifecycle.test.js scripts/tests/embedded-runtimes.test.js scripts/tests/agents-orchestration.test.js scripts/tests/session-steer-interrupt.test.js scripts/tests/mobile-ux-bugs-regression.test.js scripts/tests/fs-search-tools.test.js scripts/tests/auth-oauth-security.test.js scripts/tests/ui-sliding-session-30d.test.js scripts/tests/ui-desktop-governance.test.js scripts/tests/browser-webrtc-p2p.test.js scripts/tests/ws-multiplex-calm-net.test.js scripts/tests/agent-ecosystem-compat.test.js scripts/tests/peer-pairing-airdrop.test.js scripts/tests/p2p-holepunch-transport.test.js scripts/tests/protocol-deeplink.test.js scripts/tests/multidevice-ui.test.js scripts/tests/mcp-multidevice-gateway.test.js scripts/tests/provider-default-models.test.js scripts/tests/android-app-links.test.js scripts/tests/android-shell-contract.test.js scripts/tests/android-updater.test.js scripts/tests/public-share.test.js scripts/tests/pre-push-gate.test.js scripts/tests/preview-release-pipeline.test.js scripts/tests/antigravity-interactions.test.js scripts/tests/session-fts-search.test.js scripts/tests/group-mesh-phase1.test.js scripts/tests/multi-instance-hygiene.test.js scripts/tests/ui-windowed-file-preview.test.js scripts/tests/cf-system-proxy.test.js scripts/tests/ui-attachments-subagents.test.js scripts/tests/mobile-weak-network-resilience.test.js scripts/tests/mobile-hub-peer-forwarding.test.js scripts/tests/disk-write-guard.test.js scripts/tests/desktop-loading-perf.test.js",
     "smoke": "node --test --test-name-pattern=desktop scripts/backend.test.js",
     "check": "node scripts/check.js",
+    "prepare": "node -e \"import('node:fs').then(({existsSync})=>existsSync('scripts/git-hook.mjs')&&import('./scripts/git-hook.mjs').then(m=>m.ensureGitHooksConfigured()))\"",
     "version:sync": "node scripts/sync-version.js"
   },
   "dependencies": {
+    "@jsquash/jpeg": "^1.6.0",
+    "@jsquash/png": "^3.1.1",
+    "@jsquash/resize": "^2.1.1",
+    "@jsquash/webp": "^1.5.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "ajv": "^8.17.1",
     "dotenv": "^16.5.0",
     "uuid": "^14.0.2",
-    "zod": "^3.25.76",
-    "ajv": "^8.17.1"
+    "zod": "^3.25.76"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
@@ -57,8 +66,16 @@
     "clsx": "^2.1.1",
     "electron": "^45.5.0",
     "electron-builder": "^26.18.0",
-    "framer-motion": "^14.14.0",
     "lucide-react": "^1.86.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm": "^3.1.0",
+    "micromark-core-commonmark": "^2.0.4",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-util-character": "^2.1.1",
+    "micromark-util-classify-character": "^2.0.1",
+    "micromark-util-decode-string": "^2.0.1",
+    "micromark-util-sanitize-uri": "^2.0.1",
+    "micromark-util-symbol": "^2.0.1",
     "radix-ui": "^1.8.1",
     "rcedit": "^5.0.2",
     "react": "^19.3.1",

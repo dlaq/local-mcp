@@ -1,0 +1,1258 @@
+name: Preview Rolling Release
+
+on:
+  workflow_call:
+    inputs:
+      version_base:
+        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.1)"
+        type: string
+        default: "0.3.0"
+      prerelease_stage:
+        description: "SemVer 2.0 prerelease stage when prerelease_version is omitted (alpha | beta | rc)"
+        type: string
+        default: "beta"
+      prerelease_version:
+        description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
+        type: string
+        default: ""
+      targets:
+        description: "Target platforms to build & publish (all, or comma-separated subset: android,win,mac,npm)"
+        type: string
+        default: "all"
+      dry_run:
+        description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release"
+        type: boolean
+        default: false
+    outputs:
+      preview_version:
+        description: "Resolved SemVer 2.0 phased prerelease version"
+        value: ${{ jobs.prepare.outputs.preview_version }}
+      prerelease_stage:
+        description: "Resolved prerelease stage (alpha | beta | rc)"
+        value: ${{ jobs.prepare.outputs.prerelease_stage }}
+      archive_tag:
+        description: "Immutable archive tag (v<preview_version>)"
+        value: ${{ jobs.prepare.outputs.archive_tag }}
+      targets:
+        description: "Normalized target platforms list (all or comma-separated subset)"
+        value: ${{ jobs.prepare.outputs.targets }}
+      run_android:
+        description: "Whether Android APK build is enabled"
+        value: ${{ jobs.prepare.outputs.run_android }}
+      run_win:
+        description: "Whether Windows build is enabled"
+        value: ${{ jobs.prepare.outputs.run_win }}
+      run_mac:
+        description: "Whether macOS build is enabled"
+        value: ${{ jobs.prepare.outputs.run_mac }}
+      run_npm:
+        description: "Whether npm CLI pack/publish is enabled"
+        value: ${{ jobs.prepare.outputs.run_npm }}
+      short_sha:
+        description: "Short commit SHA for this preview build"
+        value: ${{ jobs.prepare.outputs.short_sha }}
+      build_time:
+        description: "UTC build timestamp"
+        value: ${{ jobs.prepare.outputs.build_time }}
+  workflow_dispatch:
+    inputs:
+      version_base:
+        description: "Target SemVer base (e.g. 0.3.0 -> 0.3.0-beta.N)"
+        type: string
+        default: "0.3.0"
+      prerelease_stage:
+        description: "SemVer 2.0 prerelease stage when prerelease_version is omitted"
+        type: choice
+        default: "beta"
+        options:
+          - alpha
+          - beta
+          - rc
+      prerelease_version:
+        description: "Optional explicit SemVer 2.0 phased prerelease (e.g. 0.3.0-alpha.1, 0.3.0-beta.1, 0.3.0-rc.1)"
+        type: string
+        default: ""
+      targets:
+        description: "Target platforms (all, android, win, mac, npm, or comma-separated e.g. android,win)"
+        type: string
+        default: "all"
+      dry_run:
+        description: "Dry run only: build and verify selected platforms without publishing GitHub Pre-release or npm @preview"
+        type: boolean
+        default: false
+
+concurrency:
+  group: preview-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CLOUDFLARED_VERSION: "2026.11.2"
+  RELEASE_FORCE_PINNED_BINS: "1"
+
+jobs:
+  prepare:
+    name: Prepare SemVer 2.0 Phased Prerelease & Preflight
+    runs-on: ubuntu-latest
+    outputs:
+      preview_version: ${{ steps.meta.outputs.preview_version }}
+      prerelease_stage: ${{ steps.meta.outputs.prerelease_stage }}
+      archive_tag: ${{ steps.meta.outputs.archive_tag }}
+      targets: ${{ steps.meta.outputs.targets }}
+      run_android: ${{ steps.meta.outputs.run_android }}
+      run_win: ${{ steps.meta.outputs.run_win }}
+      run_mac: ${{ steps.meta.outputs.run_mac }}
+      run_npm: ${{ steps.meta.outputs.run_npm }}
+      android_version_code: ${{ steps.meta.outputs.android_version_code }}
+      source_version: ${{ steps.meta.outputs.source_version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Resolve and validate SemVer 2.0 phased prerelease version without mutating repo source
+        id: meta
+        env:
+          INPUT_VERSION_BASE: ${{ inputs.version_base }}
+          INPUT_PRERELEASE_STAGE: ${{ inputs.prerelease_stage }}
+          INPUT_PRERELEASE_VERSION: ${{ inputs.prerelease_version }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force >/dev/null 2>&1 || true
+
+          PKG_VER="$(node -p "require('./package.json').version")"
+          VJ_VER="$(node -p "require('./version.json').version")"
+          if [ "$PKG_VER" != "$VJ_VER" ]; then
+            echo "Version drift in repo source: package.json ($PKG_VER) != version.json ($VJ_VER)" >&2
+            exit 1
+          fi
+
+          # Validate and normalize target platform selection
+          TARGET_META="$(INPUT_TARGETS="${INPUT_TARGETS:-all}" node -e '
+            const raw = String(process.env.INPUT_TARGETS || "all").trim().toLowerCase();
+            const alias = {
+              android: "android",
+              apk: "android",
+              win: "win",
+              windows: "win",
+              mac: "mac",
+              macos: "mac",
+              darwin: "mac",
+              npm: "npm",
+              cli: "npm",
+            };
+            const order = ["android", "win", "mac", "npm"];
+            const selected = new Set();
+            if (!raw || raw === "all") {
+              order.forEach((t) => selected.add(t));
+            } else {
+              for (const tok of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
+                if (tok === "all") {
+                  order.forEach((t) => selected.add(t));
+                  continue;
+                }
+                const norm = alias[tok];
+                if (!norm) {
+                  console.error(`Invalid targets token "${tok}": expected all, android, win, mac, npm`);
+                  process.exit(1);
+                }
+                selected.add(norm);
+              }
+            }
+            if (selected.size === 0) {
+              console.error("No target platforms selected");
+              process.exit(1);
+            }
+            const list = order.filter((t) => selected.has(t));
+            console.log(JSON.stringify({
+              targets: list.length === order.length ? "all" : list.join(","),
+              android: selected.has("android"),
+              win: selected.has("win"),
+              mac: selected.has("mac"),
+              npm: selected.has("npm"),
+            }));
+          ')"
+          NORM_TARGETS="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.targets);")"
+          RUN_ANDROID="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.android));")"
+          RUN_WIN="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.win));")"
+          RUN_MAC="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.mac));")"
+          RUN_NPM="$(printf '%s' "$TARGET_META" | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(String(d.npm));")"
+
+          EXPLICIT_VER="${INPUT_PRERELEASE_VERSION#v}"
+          BASE_VER="${INPUT_VERSION_BASE:-0.3.0}"
+          STAGE="${INPUT_PRERELEASE_STAGE:-beta}"
+
+          if [ -n "$EXPLICIT_VER" ]; then
+            if ! [[ "$EXPLICIT_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+              echo "Invalid SemVer 2.0 phased prerelease '${INPUT_PRERELEASE_VERSION}': expected MAJOR.MINOR.PATCH-(alpha|beta|rc).N (dot-separated positive integer N, e.g. 0.3.0-beta.1)" >&2
+              exit 1
+            fi
+            PREVIEW_VER="$EXPLICIT_VER"
+            STAGE="${BASH_REMATCH[1]}"
+            if [ "${INPUT_DRY_RUN}" != "true" ]; then
+              EXISTING_TAG_SHA="$(git rev-list -n 1 "refs/tags/v${PREVIEW_VER}" 2>/dev/null || true)"
+              if [ -n "$EXISTING_TAG_SHA" ] && [ "$EXISTING_TAG_SHA" != "${GITHUB_SHA}" ]; then
+                echo "Refusing to reuse already-published tag v${PREVIEW_VER} (points to ${EXISTING_TAG_SHA}, current ${GITHUB_SHA}); increment .N+1 instead." >&2
+                exit 1
+              fi
+              if [ "$RUN_NPM" = "true" ] && npm view "localmcp-cli@${PREVIEW_VER}" version >/dev/null 2>&1; then
+                echo "Refusing to reuse already-published npm version localmcp-cli@${PREVIEW_VER}; increment .N+1 instead." >&2
+                exit 1
+              fi
+            fi
+          else
+            if ! [[ "$BASE_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid version_base '${BASE_VER}'; expected MAJOR.MINOR.PATCH" >&2
+              exit 1
+            fi
+            if ! [[ "$STAGE" =~ ^(alpha|beta|rc)$ ]]; then
+              echo "Invalid prerelease_stage '${STAGE}'; expected alpha, beta, or rc" >&2
+              exit 1
+            fi
+            NPM_VERSIONS_JSON="$(npm view localmcp-cli versions --json 2>/dev/null || echo '[]')"
+            GIT_TAGS="$(git tag -l "v${BASE_VER}-${STAGE}.*")"
+            NEXT_SEQ="$(
+              BASE_VER="${BASE_VER}" STAGE="${STAGE}" NPM_VERSIONS_JSON="${NPM_VERSIONS_JSON}" GIT_TAGS="${GIT_TAGS}" node -e '
+                const base = process.env.BASE_VER;
+                const stage = process.env.STAGE;
+                const re = new RegExp(`^v?${base.replace(/\./g, "\\.")}-${stage}\\.([1-9]\\d*)$`);
+                let maxSeq = 0;
+                const scan = (items) => {
+                  for (const item of items) {
+                    const m = String(item || "").trim().match(re);
+                    if (m) maxSeq = Math.max(maxSeq, Number(m[1]));
+                  }
+                };
+                scan(String(process.env.GIT_TAGS || "").split(/\r?\n/));
+                try {
+                  const parsed = JSON.parse(process.env.NPM_VERSIONS_JSON || "[]");
+                  scan(Array.isArray(parsed) ? parsed : [parsed]);
+                } catch {}
+                console.log(maxSeq + 1);
+              '
+            )"
+            PREVIEW_VER="${BASE_VER}-${STAGE}.${NEXT_SEQ}"
+          fi
+
+          ANDROID_VER_CODE="$(node scripts/generate-android-version.mjs --compute-code "${PREVIEW_VER}")"
+          ARCHIVE_TAG="v${PREVIEW_VER}"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          BUILD_TIME="$(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+
+          echo "preview_version=${PREVIEW_VER}" >> "$GITHUB_OUTPUT"
+          echo "prerelease_stage=${STAGE}" >> "$GITHUB_OUTPUT"
+          echo "archive_tag=${ARCHIVE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "targets=${NORM_TARGETS}" >> "$GITHUB_OUTPUT"
+          echo "run_android=${RUN_ANDROID}" >> "$GITHUB_OUTPUT"
+          echo "run_win=${RUN_WIN}" >> "$GITHUB_OUTPUT"
+          echo "run_mac=${RUN_MAC}" >> "$GITHUB_OUTPUT"
+          echo "run_npm=${RUN_NPM}" >> "$GITHUB_OUTPUT"
+          echo "android_version_code=${ANDROID_VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "source_version=${PKG_VER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+
+          echo "Phased Prerelease Version: ${PREVIEW_VER} (stage=${STAGE}, targets=${NORM_TARGETS}, archiveTag=${ARCHIVE_TAG}, sourceStable=${PKG_VER}, androidCode=${ANDROID_VER_CODE}, sha=${SHORT_SHA})"
+
+  build-android:
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_android == 'true' }}
+    name: Build & Verify Android Preview APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Node dependencies & sync embedded web assets
+        run: |
+          npm ci
+          npm run ui:web
+          node scripts/sync-android-assets.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Prepare APK signing keystore
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_FILE="${RUNNER_TEMP}/localmcp-release.jks"
+          if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n[:space:]' | base64 --decode > "${KEYSTORE_FILE}"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS:-localmcp}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "${GITHUB_ENV}"
+            echo "signing_mode=ci-secret" >> "${GITHUB_OUTPUT}"
+          else
+            PREVIEW_PASS="localmcp-preview-signing-2026"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_FILE}" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias localmcp-preview \
+              -storepass "${PREVIEW_PASS}" \
+              -keypass "${PREVIEW_PASS}" \
+              -dname "CN=LocalMCP Preview, OU=Mobile, O=LocalMCP, L=Shenzhen, ST=Guangdong, C=CN"
+            echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEYSTORE_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_ALIAS=localmcp-preview" >> "${GITHUB_ENV}"
+            echo "ANDROID_KEY_PASSWORD=${PREVIEW_PASS}" >> "${GITHUB_ENV}"
+            echo "signing_mode=preview-ephemeral" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Assemble Release APK
+        working-directory: android
+        env:
+          ANDROID_VERSION_NAME: ${{ needs.prepare.outputs.preview_version }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          ANDROID_UPDATE_CHANNEL: preview
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK size (< 8MB), signature & SHA-256
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.signing_mode }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-out
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "${RAW_APK}" ]; then
+            echo "Release APK not found at ${RAW_APK}" >&2
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          OUT_APK="release-out/LocalMCP-android-preview.apk"
+          cp "${RAW_APK}" "${OUT_APK}"
+
+          SIZE_BYTES=$(stat -c%s "${OUT_APK}")
+          MAX_BYTES=$((8 * 1024 * 1024))
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES} / 1048576 }")
+          SHA256=$(sha256sum "${OUT_APK}" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+
+          if [ "${SIZE_BYTES}" -ge "${MAX_BYTES}" ]; then
+            echo "APK size gate failed: ${SIZE_BYTES} bytes >= ${MAX_BYTES} bytes (8 MB)" >&2
+            exit 1
+          fi
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${APKSIGNER}" ]; then
+            echo "apksigner not found under Android SDK build-tools" >&2
+            exit 1
+          fi
+          CERT_OUT=$("${APKSIGNER}" verify --print-certs "${OUT_APK}")
+          echo "${CERT_OUT}"
+          if [ "${SIGNING_MODE}" = "ci-secret" ]; then
+            EXPECTED_FP=$(node -e "import('./src/core/assetlinks.js').then(m => console.log(m.ANDROID_APP_SHA256_CERT_FINGERPRINTS[0].replace(/:/g, '').toLowerCase()))")
+            if ! printf '%s\n' "${CERT_OUT}" | grep -iFq "${EXPECTED_FP}"; then
+              echo "APK signing certificate SHA-256 mismatch! Expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+            echo "Verified official release APK signing fingerprint matches assetlinks.json (${EXPECTED_FP})."
+          fi
+
+          (cd release-out && sha256sum LocalMCP-android-preview.apk > SHA256SUMS-android.txt)
+          cat release-out/SHA256SUMS-android.txt
+
+          node scripts/generate-android-version.mjs \
+            --channel preview \
+            --version-code "${{ needs.prepare.outputs.android_version_code }}" \
+            --version-name "${{ needs.prepare.outputs.preview_version }}" \
+            --apk "${OUT_APK}" \
+            --apk-name "LocalMCP-android-preview.apk" \
+            --download-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/preview/LocalMCP-android-preview.apk" \
+            --out "release-out/android-version.json"
+          node scripts/generate-android-version.mjs \
+            --verify \
+            --channel preview \
+            --manifest "release-out/android-version.json" \
+            --apk "${OUT_APK}"
+          cat release-out/android-version.json
+
+          {
+            echo "### LocalMCP Android Preview APK"
+            echo ""
+            echo "- **Version**: \`${{ needs.prepare.outputs.preview_version }}\` (\`versionCode=${{ needs.prepare.outputs.android_version_code }}\`)"
+            echo "- **Artifact**: \`LocalMCP-android-preview.apk\` + \`android-version.json\`"
+            echo "- **Size**: \`${SIZE_MB} MB\` (\`${SIZE_BYTES}\` bytes, gate \`< 8 MB\`)"
+            echo "- **Signing**: \`${{ steps.signing.outputs.signing_mode }}\`"
+            echo "- **SHA-256**: \`${SHA256}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/localmcp-release.jks"
+
+      - name: Upload Android preview artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-android
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  pack-npm:
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_npm == 'true' }}
+    name: Pack & Verify npm CLI (@preview)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies (for Web UI bundle & checks)
+        run: npm ci --ignore-scripts
+
+      - name: Build Desktop UI, Web UI bundle & run consistency check on untouched source
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+
+      - name: Prepare CLI package with dynamic preview version
+        id: cli
+        env:
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          CLI_DIR="$(node scripts/pack-npm.js)"
+          PACKED_VER="$(node -p "require('${CLI_DIR}/package.json').version")"
+          PACKED_NAME="$(node -p "require('${CLI_DIR}/package.json').name")"
+          if [ "$PACKED_NAME" != "localmcp-cli" ] || [ "$PACKED_VER" != "$LOCALMCP_BUILD_VERSION" ]; then
+            echo "Unexpected packed CLI metadata: ${PACKED_NAME}@${PACKED_VER} (expected localmcp-cli@${LOCALMCP_BUILD_VERSION})" >&2
+            exit 1
+          fi
+          echo "dir=${CLI_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Create & smoke-test verified CLI preview tarball
+        working-directory: ${{ steps.cli.outputs.dir }}
+        env:
+          EXPECTED_PREVIEW_VER: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          npm pack --dry-run
+          mkdir -p "$GITHUB_WORKSPACE/npm-out"
+          npm pack --pack-destination "$GITHUB_WORKSPACE/npm-out"
+          TGZ_FILE="$(ls "$GITHUB_WORKSPACE/npm-out"/*.tgz | head -n 1)"
+          TEST_PREFIX="$(mktemp -d)"
+          npm install --prefix "$TEST_PREFIX" --no-audit --no-fund "$TGZ_FILE"
+          ACTUAL_VER="$("$TEST_PREFIX/node_modules/.bin/localmcp" --version)"
+          echo "Smoke-tested CLI version: ${ACTUAL_VER}"
+          if [ "$ACTUAL_VER" != "$EXPECTED_PREVIEW_VER" ]; then
+            echo "CLI --version mismatch: got '${ACTUAL_VER}', expected '${EXPECTED_PREVIEW_VER}'" >&2
+            exit 1
+          fi
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --help >/dev/null
+          rm -rf "$TEST_PREFIX"
+
+      - name: Upload packed CLI preview tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-npm
+          path: npm-out/*.tgz
+          retention-days: 14
+          if-no-files-found: error
+
+  build-windows:
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.run_win == 'true' }}
+    name: Build & E2E-Verify Windows x64 Preview (MSI & Portable)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        run: |
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          npm test
+
+      - name: Build Windows Preview MSI and Portable ZIP
+        run: npm run desktop:release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+
+      - name: Verify Windows preview artifacts & stage rolling preview filenames
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:LOCALMCP_BUILD_VERSION
+          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
+          $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
+          $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
+
+          foreach ($p in @($setupPath, $zipPath)) {
+            if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
+            $size = (Get-Item $p).Length
+            if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
+            Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
+          }
+
+          $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
+          $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
+          & $cfBin --version
+          if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
+          if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
+            throw "Bundled Everything.exe missing or invalid"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            $required = @(
+              "LocalMCP.exe",
+              "portable.flag",
+              "resources/bin/cloudflared.exe",
+              "resources/bin/Everything.exe",
+              "resources/bin/everything-LICENSE.txt",
+              "resources/app/desktop/migration.cjs",
+              "resources/app/desktop/hot-updater.cjs",
+              "resources/app/src/server.js"
+            )
+            foreach ($suffix in $required) {
+              if (-not ($entries | Where-Object { $_.EndsWith("/$suffix") })) {
+                throw "Portable ZIP missing required entry: $suffix"
+              }
+            }
+            foreach ($forbidden in @("GUIDE.md", ".env")) {
+              if ($entries | Where-Object { $_.EndsWith("/$forbidden") }) {
+                throw "Portable ZIP contains forbidden private file: $forbidden"
+              }
+            }
+          } finally {
+            $zip.Dispose()
+          }
+
+          node scripts/verify-release-e2e.mjs `
+            --platform win32 `
+            --app-dir (Join-Path $unpackedDir "resources\app") `
+            --exe (Join-Path $unpackedDir "LocalMCP.exe") `
+            --portable-zip $zipPath `
+            --msi $setupPath `
+            --test-msi-upgrade
+
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          Copy-Item $setupPath -Destination "release-out/LocalMCP-preview-win-x64.msi"
+          Copy-Item $zipPath -Destination "release-out/LocalMCP-preview-win-x64-portable.zip"
+          $hashes = Get-FileHash "release-out/LocalMCP-*" -Algorithm SHA256
+          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
+          Get-Content "release-out/SHA256SUMS-win.txt"
+
+      - name: Upload Windows preview artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-windows
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  build-macos:
+    needs: [prepare]
+    if: ${{ github.repository == 'ssesweb/local-mcp' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && needs.prepare.outputs.run_mac == 'true' }}
+    name: Build & E2E-Verify macOS arm64 Preview (DMG & ZIP)
+    runs-on: [self-hosted, macOS, ARM64, localmcp-mac]
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          clean: true
+
+      - name: Clean stale build artifacts on self-hosted runner
+        run: rm -rf dist-release release-out publish-assets
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build UI, Web bundle, check syntax, and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run desktop:ui
+          npm run ui:web
+          npm run check
+          TEST_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TEST_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$TEST_HOME" \
+            XDG_CONFIG_HOME="$TEST_HOME/.config" \
+            LOCALMCP_STATE_DIR="$TEST_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            npm test
+
+      - name: Build macOS arm64 Preview DMG & ZIP
+        run: npm run desktop:release-mac
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+
+      - name: Verify macOS preview artifacts & stage rolling preview filenames
+        shell: bash
+        env:
+          LOCALMCP_BUILD_VERSION: ${{ needs.prepare.outputs.preview_version }}
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          echo "Runner arch: $ARCH"
+          test "$ARCH" = "arm64"
+          VER="$LOCALMCP_BUILD_VERSION"
+          DMG_PATH="dist-release/LocalMCP-${VER}-mac-arm64.dmg"
+          ZIP_PATH="dist-release/LocalMCP-${VER}-mac-arm64.zip"
+          for ART in "$DMG_PATH" "$ZIP_PATH"; do
+            test -f "$ART"
+            SIZE="$(stat -f%z "$ART")"
+            if [ "$SIZE" -lt 41943040 ]; then
+              echo "macOS artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              exit 1
+            fi
+            echo "OK: $ART ($SIZE bytes)"
+          done
+
+          APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_DIR"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
+          BIN_DIR="$APP_DIR/Contents/Resources/bin"
+          for bin in cloudflared; do
+            test -x "$BIN_DIR/$bin"
+            INFO="$(file "$BIN_DIR/$bin")"
+            echo "$INFO"
+            echo "$INFO" | grep -qi "arm64"
+            "$BIN_DIR/$bin" --version
+          done
+
+          for forbidden in GUIDE.md .env; do
+            if [ -e "$APP_DIR/Contents/Resources/app/$forbidden" ]; then
+              echo "Forbidden private file packaged in macOS app: $forbidden" >&2
+              exit 1
+            fi
+          done
+
+          APP_EXE="$(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n 1)"
+          test -n "$APP_EXE"
+          E2E_HOME="$(mktemp -d)"
+          trap 'rm -rf "$E2E_HOME"' EXIT
+          NODE_BIN_DIR="$(dirname "$(command -v node)")"
+          env \
+            HOME="$E2E_HOME" \
+            XDG_CONFIG_HOME="$E2E_HOME/.config" \
+            LOCALMCP_STATE_DIR="$E2E_HOME/.local-mcp" \
+            PATH="${NODE_BIN_DIR}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+            NO_PROXY="127.0.0.1,localhost,::1" \
+            no_proxy="127.0.0.1,localhost,::1" \
+            HTTP_PROXY="" HTTPS_PROXY="" ALL_PROXY="" \
+            http_proxy="" https_proxy="" all_proxy="" \
+            CI="true" \
+            node scripts/verify-release-e2e.mjs \
+              --platform darwin \
+              --app-dir "$APP_DIR/Contents/Resources/app" \
+              --exe "$APP_EXE"
+
+          mkdir -p release-out
+          cp "$DMG_PATH" "release-out/LocalMCP-preview-mac-arm64.dmg"
+          cp "$ZIP_PATH" "release-out/LocalMCP-preview-mac-arm64.zip"
+          (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
+          cat release-out/SHA256SUMS-mac.txt
+
+      - name: Upload macOS preview artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: preview-macos
+          path: release-out/*
+          retention-days: 14
+          if-no-files-found: error
+
+  publish-preview:
+    needs: [prepare, build-android, pack-npm, build-windows, build-macos]
+    if: ${{ always() && inputs.dry_run != true && needs.prepare.result == 'success' && (needs.prepare.outputs.run_android != 'true' || needs.build-android.result == 'success') && (needs.prepare.outputs.run_npm != 'true' || needs.pack-npm.result == 'success') && (needs.prepare.outputs.run_win != 'true' || needs.build-windows.result == 'success') && (needs.prepare.outputs.run_mac != 'true' || needs.build-macos.result == 'success') }}
+    name: Publish Archive Pre-release & Rolling Preview (GitHub Pre-release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Download verified Android preview artifact
+        if: ${{ needs.prepare.outputs.run_android == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-android
+          path: verified-artifacts/preview-android
+
+      - name: Download verified Windows preview artifact
+        if: ${{ needs.prepare.outputs.run_win == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-windows
+          path: verified-artifacts/preview-windows
+
+      - name: Download verified macOS preview artifact
+        if: ${{ needs.prepare.outputs.run_mac == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-macos
+          path: verified-artifacts/preview-macos
+
+      - name: Download verified npm preview artifact
+        if: ${{ needs.prepare.outputs.run_npm == 'true' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: preview-npm
+          path: verified-artifacts/preview-npm
+
+      - name: Publish immutable archive Pre-release (v<ver>) and update rolling preview pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
+          PRERELEASE_STAGE: ${{ needs.prepare.outputs.prerelease_stage }}
+          ARCHIVE_TAG: ${{ needs.prepare.outputs.archive_tag }}
+          TARGETS: ${{ needs.prepare.outputs.targets }}
+          RUN_ANDROID: ${{ needs.prepare.outputs.run_android }}
+          RUN_WIN: ${{ needs.prepare.outputs.run_win }}
+          RUN_MAC: ${{ needs.prepare.outputs.run_mac }}
+          RUN_NPM: ${{ needs.prepare.outputs.run_npm }}
+          ANDROID_VERSION_CODE: ${{ needs.prepare.outputs.android_version_code }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          SOURCE_VERSION: ${{ needs.prepare.outputs.source_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force >/dev/null 2>&1 || true
+
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
+
+          REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          RUN_URL="${REPO_URL}/actions/runs/${GITHUB_RUN_ID}"
+          ARCHIVE_DL_BASE="${REPO_URL}/releases/download/${ARCHIVE_TAG}"
+          DL_BASE="${REPO_URL}/releases/download/preview"
+
+          # Fetch existing rolling preview metadata/checksums so partial target releases never clobber untouched platforms
+          mkdir -p existing-preview
+          if gh release view preview >/dev/null 2>&1; then
+            gh release download preview -D existing-preview -p "preview-version.json" -p "SHA256SUMS-preview.txt" >/dev/null 2>&1 || true
+          fi
+
+          # 1. Stage & verify immutable archive assets for built targets only
+          mkdir -p archive-assets
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            cp verified-artifacts/preview-android/LocalMCP-android-preview.apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          fi
+          if [ "${RUN_WIN}" = "true" ]; then
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64.msi"
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-win-x64-portable.zip"
+          fi
+          if [ "${RUN_MAC}" = "true" ]; then
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.dmg"
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip "archive-assets/LocalMCP-${PREVIEW_VERSION}-mac-arm64.zip"
+          fi
+
+          if compgen -G "archive-assets/LocalMCP-*" >/dev/null; then
+            (
+              cd archive-assets
+              sha256sum LocalMCP-* | sort -k2 > SHA256SUMS.txt
+              sha256sum -c SHA256SUMS.txt
+            )
+            cat archive-assets/SHA256SUMS.txt
+          else
+            : > archive-assets/SHA256SUMS.txt
+          fi
+
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            node scripts/generate-android-version.mjs \
+              --channel preview \
+              --version-code "${ANDROID_VERSION_CODE}" \
+              --version-name "${PREVIEW_VERSION}" \
+              --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --apk-name "LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --download-url "${ARCHIVE_DL_BASE}/LocalMCP-${PREVIEW_VERSION}-android.apk" \
+              --out "archive-assets/android-version.json"
+            node scripts/generate-android-version.mjs \
+              --verify \
+              --channel preview \
+              --manifest "archive-assets/android-version.json" \
+              --apk "archive-assets/LocalMCP-${PREVIEW_VERSION}-android.apk"
+          fi
+
+          # 2. Stage & verify rolling preview fixed-entry assets (ONLY built targets; preserve existing assets on release)
+          mkdir -p publish-assets
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            cp verified-artifacts/preview-android/LocalMCP-android-preview.apk publish-assets/
+            cp verified-artifacts/preview-android/android-version.json publish-assets/
+          fi
+          if [ "${RUN_WIN}" = "true" ]; then
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64.msi publish-assets/
+            cp verified-artifacts/preview-windows/LocalMCP-preview-win-x64-portable.zip publish-assets/
+          fi
+          if [ "${RUN_MAC}" = "true" ]; then
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.dmg publish-assets/
+            cp verified-artifacts/preview-macos/LocalMCP-preview-mac-arm64.zip publish-assets/
+          fi
+
+          node -e '
+            const fs = require("node:fs");
+            const map = new Map();
+            const parseFile = (fp) => {
+              if (!fs.existsSync(fp)) return;
+              const txt = fs.readFileSync(fp, "utf8").replace(/^\uFEFF/, "");
+              for (const line of txt.split(/\r?\n/)) {
+                const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+                if (m) map.set(m[2].trim(), m[1].toLowerCase());
+              }
+            };
+            parseFile("existing-preview/SHA256SUMS-preview.txt");
+            if (process.env.RUN_ANDROID === "true") {
+              map.delete("LocalMCP-android-preview.apk");
+              parseFile("verified-artifacts/preview-android/SHA256SUMS-android.txt");
+            }
+            if (process.env.RUN_WIN === "true") {
+              map.delete("LocalMCP-preview-win-x64.msi");
+              map.delete("LocalMCP-preview-win-x64-portable.zip");
+              parseFile("verified-artifacts/preview-windows/SHA256SUMS-win.txt");
+            }
+            if (process.env.RUN_MAC === "true") {
+              map.delete("LocalMCP-preview-mac-arm64.dmg");
+              map.delete("LocalMCP-preview-mac-arm64.zip");
+              parseFile("verified-artifacts/preview-macos/SHA256SUMS-mac.txt");
+            }
+            const lines = Array.from(map.entries())
+              .sort((a, b) => a[0].localeCompare(b[0]))
+              .map(([name, hash]) => `${hash}  ${name}`);
+            fs.writeFileSync("publish-assets/SHA256SUMS-preview.txt", lines.join("\n") + (lines.length ? "\n" : ""), "utf8");
+          '
+          cat publish-assets/SHA256SUMS-preview.txt
+
+          if compgen -G "publish-assets/LocalMCP-*" >/dev/null; then
+            (
+              cd publish-assets
+              for f in LocalMCP-*; do
+                expected="$(grep -E "^[0-9a-f]{64}  ${f}$" SHA256SUMS-preview.txt | awk '{print $1}' || true)"
+                if [ -z "$expected" ]; then
+                  echo "Missing checksum entry for $f" >&2
+                  exit 1
+                fi
+                actual="$(sha256sum "$f" | awk '{print $1}')"
+                if [ "$actual" != "$expected" ]; then
+                  echo "Checksum mismatch for $f: expected $expected, got $actual" >&2
+                  exit 1
+                fi
+              done
+            )
+          fi
+
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            node scripts/generate-android-version.mjs \
+              --verify \
+              --channel preview \
+              --manifest publish-assets/android-version.json \
+              --apk publish-assets/LocalMCP-android-preview.apk
+          fi
+
+          # 3. Push immutable archive tag (never overwrite a tag pointing to another commit)
+          EXISTING_ARCHIVE_SHA="$(git rev-list -n 1 "refs/tags/${ARCHIVE_TAG}" 2>/dev/null || true)"
+          if [ -n "$EXISTING_ARCHIVE_SHA" ] && [ "$EXISTING_ARCHIVE_SHA" != "${GITHUB_SHA}" ]; then
+            echo "Refusing to overwrite immutable archive tag ${ARCHIVE_TAG} (${EXISTING_ARCHIVE_SHA} != ${GITHUB_SHA})" >&2
+            exit 1
+          fi
+          if [ -z "$EXISTING_ARCHIVE_SHA" ]; then
+            git tag "${ARCHIVE_TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${ARCHIVE_TAG}:refs/tags/${ARCHIVE_TAG}"
+          fi
+
+          # 4. Generate target-aware manifests: archive preview-version.json (built targets) & rolling preview-version.json (preserving untouched platforms)
+          PREVIEW_VERSION="${PREVIEW_VERSION}" \
+          PRERELEASE_STAGE="${PRERELEASE_STAGE}" \
+          ARCHIVE_TAG="${ARCHIVE_TAG}" \
+          TARGETS="${TARGETS}" \
+          RUN_ANDROID="${RUN_ANDROID}" \
+          RUN_WIN="${RUN_WIN}" \
+          RUN_MAC="${RUN_MAC}" \
+          RUN_NPM="${RUN_NPM}" \
+          SOURCE_VERSION="${SOURCE_VERSION}" \
+          SHORT_SHA="${SHORT_SHA}" \
+          GITHUB_SHA="${GITHUB_SHA}" \
+          BUILD_TIME="${BUILD_TIME}" \
+          REPO_URL="${REPO_URL}" \
+          ARCHIVE_DL_BASE="${ARCHIVE_DL_BASE}" \
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+            import { buildPreviewChangelogNotes } from "./scripts/format-release-notes.mjs";
+            const readShaMap = (fp, out = {}) => {
+              if (!fs.existsSync(fp)) return out;
+              for (const rawLine of fs.readFileSync(fp, "utf8").split(/\r?\n/)) {
+                const m = rawLine.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/i);
+                if (m) out[m[2].trim()] = m[1].toLowerCase();
+              }
+              return out;
+            };
+            let prev = {};
+            try {
+              if (fs.existsSync("existing-preview/preview-version.json")) {
+                prev = JSON.parse(fs.readFileSync("existing-preview/preview-version.json", "utf8")) || {};
+              }
+            } catch {}
+
+            const pv = process.env.PREVIEW_VERSION;
+            const stage = process.env.PRERELEASE_STAGE;
+            const archiveTag = process.env.ARCHIVE_TAG;
+            const sv = process.env.SOURCE_VERSION;
+            const sha = process.env.SHORT_SHA;
+            const dl = process.env.ARCHIVE_DL_BASE;
+            const runAndroid = process.env.RUN_ANDROID === "true";
+            const runWin = process.env.RUN_WIN === "true";
+            const runMac = process.env.RUN_MAC === "true";
+            const runNpm = process.env.RUN_NPM === "true";
+            const builtTargets = [];
+            if (runAndroid) builtTargets.push("android");
+            if (runWin) builtTargets.push("win");
+            if (runMac) builtTargets.push("mac");
+            if (runNpm) builtTargets.push("npm");
+
+            let prevTag = "";
+            try {
+              prevTag = execFileSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v*", "HEAD^"], { encoding: "utf8" }).trim();
+            } catch {}
+            const logRange = prevTag ? `${prevTag}..HEAD` : "-n 12";
+            let commits = [];
+            try {
+              const args = prevTag
+                ? ["log", logRange, "--no-merges", "--pretty=format:%h%x1f%s", "-n", "20"]
+                : ["log", "--no-merges", "--pretty=format:%h%x1f%s", "-n", "12"];
+              const rawLog = execFileSync("git", args, { encoding: "utf8" }).trim();
+              commits = rawLog
+                ? rawLog.split(/\r?\n/).map((line) => {
+                    const [cSha, cSubj] = line.split("\x1f");
+                    return { sha: (cSha || "").trim(), subject: (cSubj || "").trim() };
+                  })
+                : [];
+            } catch {}
+            const changelog = buildPreviewChangelogNotes({
+              commits,
+              previewVersion: pv,
+              shortSha: sha,
+              builtTargets,
+              prevTag,
+              repoUrl: process.env.REPO_URL,
+            });
+            fs.writeFileSync("preview-commits.json", JSON.stringify(commits, null, 2) + "\n", "utf8");
+            fs.writeFileSync("preview-changelog.md", changelog.markdown, "utf8");
+
+            const archiveDownloads = {
+              checksums: `${dl}/SHA256SUMS.txt`,
+              sha256: readShaMap("archive-assets/SHA256SUMS.txt", {}),
+            };
+            if (runWin) {
+              archiveDownloads.winSetup = `${dl}/LocalMCP-${pv}-win-x64.msi`;
+              archiveDownloads.winPortable = `${dl}/LocalMCP-${pv}-win-x64-portable.zip`;
+            }
+            if (runMac) {
+              archiveDownloads.macDmg = `${dl}/LocalMCP-${pv}-mac-arm64.dmg`;
+              archiveDownloads.macZip = `${dl}/LocalMCP-${pv}-mac-arm64.zip`;
+            }
+            if (runAndroid) {
+              archiveDownloads.androidApk = `${dl}/LocalMCP-${pv}-android.apk`;
+            }
+            const archiveManifest = {
+              channel: "preview",
+              stage,
+              version: pv,
+              archiveTag,
+              targets: builtTargets,
+              sourceVersion: sv,
+              shortSha: sha,
+              commitSha: process.env.GITHUB_SHA,
+              publishedAt: new Date().toISOString(),
+              buildTime: process.env.BUILD_TIME,
+              releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
+              downloads: archiveDownloads,
+              summary: changelog.summary,
+              summaryI18n: changelog.summaryI18n,
+              highlights: changelog.highlights,
+              notes: changelog.notes,
+              notesI18n: changelog.notesI18n,
+            };
+            fs.writeFileSync("archive-assets/preview-version.json", JSON.stringify(archiveManifest, null, 2) + "\n", "utf8");
+
+            const prevDl = (prev && prev.downloads) || {};
+            const prevPlatformVers = (prev && prev.platformVersions) || {};
+            const prevDefaultVer = prev?.version || pv;
+            const rollingShaMap = { ...(prevDl.sha256 || {}) };
+            readShaMap("archive-assets/SHA256SUMS.txt", rollingShaMap);
+            readShaMap("publish-assets/SHA256SUMS-preview.txt", rollingShaMap);
+
+            const rollingDownloads = {
+              ...(runWin
+                ? { winSetup: `${dl}/LocalMCP-${pv}-win-x64.msi`, winPortable: `${dl}/LocalMCP-${pv}-win-x64-portable.zip` }
+                : { ...(prevDl.winSetup ? { winSetup: prevDl.winSetup } : {}), ...(prevDl.winPortable ? { winPortable: prevDl.winPortable } : {}) }),
+              ...(runMac
+                ? { macDmg: `${dl}/LocalMCP-${pv}-mac-arm64.dmg`, macZip: `${dl}/LocalMCP-${pv}-mac-arm64.zip` }
+                : { ...(prevDl.macDmg ? { macDmg: prevDl.macDmg } : {}), ...(prevDl.macZip ? { macZip: prevDl.macZip } : {}) }),
+              ...(runAndroid
+                ? { androidApk: `${dl}/LocalMCP-${pv}-android.apk` }
+                : { ...(prevDl.androidApk ? { androidApk: prevDl.androidApk } : {}) }),
+              checksums: `${process.env.REPO_URL}/releases/download/preview/SHA256SUMS-preview.txt`,
+              sha256: rollingShaMap,
+            };
+            const rollingManifest = {
+              channel: "preview",
+              stage,
+              version: pv,
+              archiveTag,
+              targets: builtTargets,
+              platformVersions: {
+                win: runWin ? pv : (prevPlatformVers.win || prevDefaultVer),
+                mac: runMac ? pv : (prevPlatformVers.mac || prevDefaultVer),
+                android: runAndroid ? pv : (prevPlatformVers.android || prevDefaultVer),
+                npm: runNpm ? pv : (prevPlatformVers.npm || prevDefaultVer),
+              },
+              sourceVersion: sv,
+              shortSha: sha,
+              commitSha: process.env.GITHUB_SHA,
+              publishedAt: archiveManifest.publishedAt,
+              buildTime: process.env.BUILD_TIME,
+              releasePage: `${process.env.REPO_URL}/releases/tag/${archiveTag}`,
+              downloads: rollingDownloads,
+              summary: archiveManifest.summary,
+              summaryI18n: archiveManifest.summaryI18n,
+              highlights: archiveManifest.highlights,
+              notes: archiveManifest.notes,
+              notesI18n: archiveManifest.notesI18n,
+            };
+            fs.writeFileSync("publish-assets/preview-version.json", JSON.stringify(rollingManifest, null, 2) + "\n", "utf8");
+          '
+
+          ANDROID_CODE_ARG=""
+          if [ "${RUN_ANDROID}" = "true" ]; then
+            ANDROID_CODE_ARG="${ANDROID_VERSION_CODE}"
+          fi
+
+          # 5. Publish immutable archive GitHub Pre-release (v<ver>) BEFORE updating rolling preview pointer
+          node scripts/format-release-notes.mjs \
+            --mode preview \
+            --variant archive \
+            --tag "${ARCHIVE_TAG}" \
+            --version-json "archive-assets/preview-version.json" \
+            --sums "archive-assets/SHA256SUMS.txt" \
+            --commits-file "preview-commits.json" \
+            --android-version-code "${ANDROID_CODE_ARG}" \
+            --run-number "${GITHUB_RUN_NUMBER}" \
+            --run-url "${RUN_URL}" \
+            --repo-url "${REPO_URL}" \
+            --out "archive-release-notes.md"
+
+          if gh release view "${ARCHIVE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${ARCHIVE_TAG}" archive-assets/* --clobber
+            gh release edit "${ARCHIVE_TAG}" \
+              --title "LocalMCP ${ARCHIVE_TAG}" \
+              --notes-file archive-release-notes.md \
+              --prerelease \
+              --draft=false
+          else
+            gh release create "${ARCHIVE_TAG}" archive-assets/* \
+              --title "LocalMCP ${ARCHIVE_TAG}" \
+              --notes-file archive-release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+          ARCHIVE_IS_PRE="$(gh release view "${ARCHIVE_TAG}" --json isPrerelease --jq '.isPrerelease')"
+          if [ "$ARCHIVE_IS_PRE" != "true" ]; then
+            echo "Safety check failed: archive release ${ARCHIVE_TAG} must remain prerelease=true" >&2
+            exit 1
+          fi
+
+          # 6. Move rolling preview tag & update rolling GitHub Pre-release pointer (preserving unbuilt platform assets)
+          git tag -f preview "${GITHUB_SHA}"
+          git push origin --force "refs/tags/preview:refs/tags/preview"
+
+          node scripts/format-release-notes.mjs \
+            --mode preview \
+            --variant rolling \
+            --tag "preview" \
+            --version-json "publish-assets/preview-version.json" \
+            --sums "publish-assets/SHA256SUMS-preview.txt" \
+            --commits-file "preview-commits.json" \
+            --android-version-code "${ANDROID_CODE_ARG}" \
+            --run-number "${GITHUB_RUN_NUMBER}" \
+            --run-url "${RUN_URL}" \
+            --repo-url "${REPO_URL}" \
+            --out "preview-release-notes.md"
+
+          grep -Fq "npx localmcp-cli@preview" preview-release-notes.md
+          if grep -Fq "macOS Apple Silicon (ZIP)" preview-release-notes.md || grep -Fq "macOS Apple Silicon (ZIP)" archive-release-notes.md; then
+            echo "Safety check failed: macOS Apple Silicon (ZIP) must stay hidden from human release download tables" >&2
+            exit 1
+          fi
+
+          if gh release view preview >/dev/null 2>&1; then
+            gh release upload preview publish-assets/* --clobber
+            gh release edit preview \
+              --title "LocalMCP Preview (${PREVIEW_VERSION})" \
+              --notes-file preview-release-notes.md \
+              --prerelease \
+              --draft=false
+          else
+            gh release create preview publish-assets/* \
+              --title "LocalMCP Preview (${PREVIEW_VERSION})" \
+              --notes-file preview-release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}"
+          fi
+
+          IS_PRE="$(gh release view preview --json isPrerelease --jq '.isPrerelease')"
+          LATEST_TAG="$(gh release view --json tagName --jq '.tagName' 2>/dev/null || echo '')"
+          echo "Verified preview releases: archive=${ARCHIVE_TAG} (isPrerelease=${ARCHIVE_IS_PRE}), rolling=preview (isPrerelease=${IS_PRE}), latestStableTag=${LATEST_TAG}"
+          if [ "$IS_PRE" != "true" ]; then
+            echo "Safety check failed: preview release must remain prerelease=true" >&2
+            exit 1
+          fi
+          if [ "$LATEST_TAG" = "preview" ] || [ "$LATEST_TAG" = "${ARCHIVE_TAG}" ]; then
+            echo "Safety check failed: prerelease must never take over releases/latest (got ${LATEST_TAG})" >&2
+            exit 1
+          fi
+
+      - name: Publish verified CLI preview tarball to npm (manual workflow_dispatch only)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != true && needs.prepare.outputs.run_npm == 'true' }}
+        env:
+          PREVIEW_VERSION: ${{ needs.prepare.outputs.preview_version }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-artifacts/preview-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+          TGZ_PATH="$(realpath "$TGZ_PATH")"
+
+          if ! [[ "$PREVIEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[1-9][0-9]*$ ]]; then
+            echo "Refusing to publish non-phased prerelease version to npm @preview: ${PREVIEW_VERSION}" >&2
+            exit 1
+          fi
+
+          TAR_META="$(tar -xOf "$TGZ_PATH" package/package.json | node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.name + '@' + d.version);")"
+          if [ "$TAR_META" != "localmcp-cli@${PREVIEW_VERSION}" ]; then
+            echo "Tarball metadata mismatch: got '${TAR_META}', expected 'localmcp-cli@${PREVIEW_VERSION}'" >&2
+            exit 1
+          fi
+
+          if npm view "localmcp-cli@${PREVIEW_VERSION}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PREVIEW_VERSION} is already published on npm; skipping publish."
+          elif [ -n "${NPM_TOKEN:-}" ]; then
+            TMP_NPMRC="$(mktemp)"
+            trap 'rm -f "$TMP_NPMRC"' EXIT
+            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "$TMP_NPMRC"
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public --userconfig "$TMP_NPMRC"
+          else
+            npm publish "$TGZ_PATH" --tag preview --provenance --access public
+          fi
+
+          PROPAGATED=0
+          for attempt in 1 2 3 4 5 6; do
+            DIST_TAGS="$(npm dist-tag ls localmcp-cli 2>/dev/null || true)"
+            if echo "$DIST_TAGS" | grep -Eq '^latest:.*-(alpha|beta|rc|preview)\.'; then
+              echo "CRITICAL SAFETY FAILURE: latest dist-tag points to a prerelease version!" >&2
+              echo "$DIST_TAGS" >&2
+              exit 1
+            fi
+            if echo "$DIST_TAGS" | grep -Fq "preview: ${PREVIEW_VERSION}"; then
+              echo "$DIST_TAGS"
+              PROPAGATED=1
+              break
+            fi
+            echo "Waiting for npm registry propagation of preview: ${PREVIEW_VERSION} (attempt ${attempt}/6)..."
+            sleep 10
+          done
+          if [ "$PROPAGATED" != "1" ]; then
+            echo "npm publish succeeded with --tag preview; registry async processing is still propagating."
+            npm dist-tag ls localmcp-cli || true
+          fi

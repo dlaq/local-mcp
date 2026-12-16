@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lmcp_zenith_bg">#F5F4F1</color>
+    <color name="lmcp_eclipse_bg">#111110</color>
+    <color name="lmcp_gold">#DFB053</color>
+    <color name="lmcp_gold_ink">#16130D</color>
+</resources>

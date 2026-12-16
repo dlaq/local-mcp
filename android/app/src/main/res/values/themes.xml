@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LocalMCP" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowBackground">@color/lmcp_zenith_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Theme.LocalMCP.Scanner" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/lmcp_eclipse_bg</item>
+        <item name="android:statusBarColor">@color/lmcp_eclipse_bg</item>
+        <item name="android:navigationBarColor">@color/lmcp_eclipse_bg</item>
+    </style>
+</resources>

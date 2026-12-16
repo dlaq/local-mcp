@@ -174,7 +174,7 @@ for ($i = 0; $i -lt [int]$env:LMCP_CLICKS; $i++) {
     {
       name: "press_keys",
       title: "Press keys",
-      description: "Press a Windows key chord (e.g. ['CTRL','L']).",
+      description: "Send key chord to active Windows window (such as ['CTRL','L']).",
       inputSchema: {
         type: "object",
         properties: {
