@@ -23,7 +23,7 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 function git(cwd, args, { env = process.env, allowFail = false } = {}) {
-  const res = spawnSync("git", args, {
+  const res = spawnSync("git", ["-c", "safe.bareRepository=all", ...args], {
     cwd,
     env,
     encoding: "utf8",
