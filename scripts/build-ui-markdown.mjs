@@ -7,26 +7,24 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const req = createRequire(import.meta.url);
 const vitePath = req.resolve("vite", { paths: [root] });
 const viteReq = createRequire(vitePath);
-const esbuild = viteReq("esbuild");
+const { rolldown } = viteReq("rolldown");
 
 const entryPoint = path.join(root, "src", "ui", "markdown-src", "index.js");
 const outfile = path.join(root, "src", "ui", "public", "markdown-parser.js");
 
-const result = await esbuild.build({
-  entryPoints: [entryPoint],
-  outfile,
-  bundle: true,
-  format: "esm",
+const bundle = await rolldown({
+  input: entryPoint,
   platform: "neutral",
-  mainFields: ["module", "main"],
-  target: ["es2022"],
-  minify: true,
-  legalComments: "none",
-  metafile: true,
-  banner: {
-    js: "// Generated from src/ui/markdown-src/ (mdast-util-from-markdown + micromark-extension-gfm + DSH extensions). Do not edit directly.",
+  resolve: {
+    mainFields: ["module", "main"],
   },
 });
-
-const outBytes = Object.values(result.metafile.outputs)[0]?.bytes || 0;
+const result = await bundle.write({
+  file: outfile,
+  format: "esm",
+  minify: true,
+  comments: { legal: false },
+  banner: "// Generated from src/ui/markdown-src/ (mdast-util-from-markdown + micromark-extension-gfm + DSH extensions). Do not edit directly.",
+});
+const outBytes = Buffer.byteLength(result.output.find((item) => item.type === "chunk")?.code || "");
 console.log(`Built ${path.relative(root, outfile)} (${(outBytes / 1024).toFixed(1)} KB)`);
