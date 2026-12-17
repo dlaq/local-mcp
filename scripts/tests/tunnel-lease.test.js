@@ -2477,6 +2477,10 @@ test("tsfunnel-helper resolves assets, downloads with SHA-256 verification, reje
   const stateDir = path.join(dir, "tsfunnel-state");
   await mkdir(dataDir, { recursive: true });
 
+  assert.equal(
+    tsfunnel.DEFAULT_TSFUNNEL_RELEASE_BASE,
+    "https://github.com/ssesweb/local-mcp/releases/download/tsfunnel-v1"
+  );
   const macAsset = tsfunnel.getTsfunnelReleaseAssetInfo({
     platform: "darwin",
     arch: "arm64",

@@ -9,7 +9,7 @@ const { clearMacQuarantine, clearWindowsZoneIdentifier } = require("./frp-helper
 
 const TSFUNNEL_RELEASE_TAG = "tsfunnel-v1";
 const DEFAULT_TSFUNNEL_RELEASE_BASE =
-  `https://github.com/dlaq/local-mcp/releases/download/${TSFUNNEL_RELEASE_TAG}`;
+  `https://github.com/ssesweb/local-mcp/releases/download/${TSFUNNEL_RELEASE_TAG}`;
 
 const TSFUNNEL_ADMIN_URLS = Object.freeze({
   dns: "https://login.tailscale.com/admin/dns",

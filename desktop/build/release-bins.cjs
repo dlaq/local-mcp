@@ -516,7 +516,7 @@ async function ensureReleaseTsfunnelBinary({
     arch,
     baseUrl:
       process.env.LOCAL_MCP_TSFUNNEL_BASE_URL ||
-      `https://github.com/dlaq/local-mcp/releases/download/${TSFUNNEL_VERSION}`,
+      `https://github.com/ssesweb/local-mcp/releases/download/${TSFUNNEL_VERSION}`,
   });
   const cacheDir = path.join(
     rootDir,
