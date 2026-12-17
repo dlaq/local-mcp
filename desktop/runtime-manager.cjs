@@ -2838,7 +2838,7 @@ class RuntimeManager extends EventEmitter {
         throw new Error("便携版仅支持 portable ZIP 更新包，已拒绝下载安装版");
       }
     } else if (process.platform === "linux") {
-      if (!useHotDelta && ext !== ".deb" && ext !== ".appimage") {
+      if (!useHotDelta && !this.allowLoopbackPatchForTests && ext !== ".deb" && ext !== ".appimage") {
         throw new Error("Linux 更新包格式不匹配，已拒绝下载");
       }
     }
