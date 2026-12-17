@@ -1015,7 +1015,7 @@ export async function verifyLinuxAppImageSwap() {
       timeout: 15000,
       env: {
         ...process.env,
-        __MCP_UPD_PID: "0",
+        __MCP_UPD_PID: "",
         __MCP_UPD_APPIMAGE: targetAppImage,
         __MCP_UPD_INSTALLER: newAppImage,
         __MCP_UPD_SILENT: "1",
