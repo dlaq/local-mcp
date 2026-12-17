@@ -154,7 +154,7 @@ export async function verifyPackagedServerBoot({ exePath, appDir, expectedVersio
   }
 }
 
-export async function verifyPackagedDesktopSmoke({ exePath, label = "packaged-desktop" }) {
+export async function verifyPackagedDesktopSmoke({ exePath, prefixArgs = [], label = "packaged-desktop" }) {
   assert.ok(fs.existsSync(exePath), `[${label}] Missing desktop executable: ${exePath}`);
   const tmpSmokeDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-desktop-smoke-"));
   const childEnv = {
@@ -169,7 +169,7 @@ export async function verifyPackagedDesktopSmoke({ exePath, label = "packaged-de
   let stderrBuf = "";
   try {
     const exitCode = await new Promise((resolve, reject) => {
-      const child = spawn(exePath, ["--smoke-test"], {
+      const child = spawn(exePath, [...prefixArgs, "--smoke-test"], {
         cwd: path.dirname(exePath),
         env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
@@ -908,7 +908,7 @@ export function verifyMsiInPlaceUpgradeOnCi(msiPath, expectedVersion) {
     "try {",
     "  $headers = @{ 'User-Agent' = 'LocalMCP-Release-E2E' }",
     "  if ($env:GITHUB_TOKEN) { $headers['Authorization'] = \"Bearer $($env:GITHUB_TOKEN)\" }",
-    "  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/ssesweb/local-mcp/releases/latest' -Headers $headers -TimeoutSec 20",
+    "  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/dlaq/local-mcp/releases/latest' -Headers $headers -TimeoutSec 20",
     "  $asset = $rel.assets | Where-Object { $_.name -match '^LocalMCP-[0-9]+\\.[0-9]+\\.[0-9]+-win-x64\\.msi$' } | Select-Object -First 1",
     "  if ($asset) {",
     "    Write-Host \"[verify-e2e] Downloading previous release MSI $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)...\"",
@@ -992,10 +992,56 @@ export function verifyMsiInPlaceUpgradeOnCi(msiPath, expectedVersion) {
   });
 }
 
+export async function verifyLinuxAppImageSwap() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-linux-swap-"));
+  try {
+    const targetAppImage = path.join(tmpDir, "LocalMCP.AppImage");
+    const newAppImage = path.join(tmpDir, "LocalMCP-9.9.9-linux-x64.AppImage");
+    const markerFile = path.join(tmpDir, "relaunched.txt");
+    const scriptPath = path.join(tmpDir, "linux-appimage-update.sh");
+
+    fs.writeFileSync(targetAppImage, "#!/bin/sh\necho old\n", { encoding: "utf8", mode: 0o755 });
+    fs.writeFileSync(
+      newAppImage,
+      `#!/bin/sh\necho "new:$*" > "${markerFile}"\n`,
+      { encoding: "utf8", mode: 0o755 }
+    );
+    fs.writeFileSync(scriptPath, hotUpdater.buildLinuxAppImageUpdateScript() + "\n", {
+      encoding: "utf8",
+      mode: 0o700,
+    });
+
+    execFileSync("/bin/sh", [scriptPath], {
+      timeout: 15000,
+      env: {
+        ...process.env,
+        __MCP_UPD_PID: "0",
+        __MCP_UPD_APPIMAGE: targetAppImage,
+        __MCP_UPD_INSTALLER: newAppImage,
+        __MCP_UPD_SILENT: "1",
+        __MCP_UPD_RECONNECT: "1",
+      },
+    });
+
+    const deadline = Date.now() + 5000;
+    while (!fs.existsSync(markerFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(fs.existsSync(markerFile), "Updated Linux AppImage did not relaunch");
+    const relaunchedText = fs.readFileSync(markerFile, "utf8").trim();
+    assert.equal(relaunchedText, "new:--silent --reconnect-once");
+    assert.equal(fs.existsSync(newAppImage), false, "Temporary downloaded AppImage should be removed after swap");
+    console.log("[verify-e2e] OK Linux AppImage atomic swap + relaunch");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
   const expectedVersion = String(process.env.LOCALMCP_BUILD_VERSION || pkg.version || "").trim();
+  const desktopPrefixArgs = opts.platform === "linux" ? ["--no-sandbox"] : [];
 
   if (opts.appDir) {
     verifyRendererDistIntegrity(opts.appDir, `${opts.platform}-packaged`);
@@ -1016,13 +1062,19 @@ async function main() {
     });
     await verifyPackagedDesktopSmoke({
       exePath: opts.exe,
+      prefixArgs: desktopPrefixArgs,
       label: `${opts.platform}-desktop`,
     });
     await verifyPackagedHotRelaunchBootLifecycle({
       exePath: opts.exe,
+      prefixArgs: desktopPrefixArgs,
       expectedVersion,
       label: `${opts.platform}-desktop`,
     });
+  }
+  if (opts.platform === "linux") {
+    verifyLegacyHotUpdateCleanupSafety(opts.appDir);
+    await verifyLinuxAppImageSwap();
   }
   if (opts.platform === "darwin") {
     verifyLegacyHotUpdateCleanupSafety(opts.appDir);

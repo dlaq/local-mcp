@@ -146,7 +146,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Ubuntu release artifacts, ELF binaries & privacy whitelist
+      - name: Verify Ubuntu release artifacts, ELF binaries, real .deb install & E2E smoke
         shell: bash
         run: |
           set -euo pipefail
@@ -169,13 +169,18 @@ jobs:
 
           UNPACKED_DIR="dist-release/linux-unpacked"
           test -d "$UNPACKED_DIR"
+          test -f "$UNPACKED_DIR/resources/app/version.json"
           test -f "$UNPACKED_DIR/resources/app/desktop/migration.cjs"
           test -f "$UNPACKED_DIR/resources/app/desktop/hot-updater.cjs"
+          test -f "$UNPACKED_DIR/resources/app/desktop/device-icon.cjs"
+          test -f "$UNPACKED_DIR/resources/app/desktop/perf-profile.cjs"
+          test -f "$UNPACKED_DIR/resources/app/desktop/protocol-handler.cjs"
+          test -f "$UNPACKED_DIR/resources/app/desktop/tsfunnel-helper.cjs"
           test -f "$UNPACKED_DIR/resources/app/src/server.js"
           test -f "$UNPACKED_DIR/resources/apparmor/local-mcp"
 
           BIN_DIR="$UNPACKED_DIR/resources/bin"
-          for bin in cloudflared cua-driver; do
+          for bin in cloudflared cua-driver localmcp-tsfunnel; do
             test -x "$BIN_DIR/$bin"
             INFO="$(file "$BIN_DIR/$bin")"
             echo "$INFO"
@@ -196,8 +201,44 @@ jobs:
           dpkg-deb --contents "$DEB_PATH" > "$DEB_CONTENTS_FILE"
           grep -q "resources/bin/cloudflared" "$DEB_CONTENTS_FILE"
           grep -q "resources/bin/cua-driver" "$DEB_CONTENTS_FILE"
+          grep -q "resources/bin/localmcp-tsfunnel" "$DEB_CONTENTS_FILE"
           grep -q "resources/apparmor/local-mcp" "$DEB_CONTENTS_FILE"
+          grep -q "resources/app/desktop/protocol-handler.cjs" "$DEB_CONTENTS_FILE"
+          grep -q "resources/app/desktop/tsfunnel-helper.cjs" "$DEB_CONTENTS_FILE"
+          grep -q "resources/app/version.json" "$DEB_CONTENTS_FILE"
           rm -f "$DEB_CONTENTS_FILE"
+
+          sudo apt-get update -qq
+          command -v xvfb-run >/dev/null 2>&1 || sudo apt-get install -y xvfb
+
+          echo "[ubuntu-e2e] Running module-graph, server boot & Electron smoke E2E on linux-unpacked..."
+          xvfb-run -a node scripts/verify-release-e2e.mjs \
+            --platform linux \
+            --app-dir "$UNPACKED_DIR/resources/app" \
+            --exe "$UNPACKED_DIR/local-mcp"
+
+          echo "[ubuntu-e2e] Testing real .deb installation on Ubuntu 24.04..."
+          TMP_DEB="/tmp/LocalMCP-${VER}-linux-amd64.deb"
+          cp "$DEB_PATH" "$TMP_DEB"
+          chmod 0644 "$TMP_DEB"
+          sudo apt-get install -y "$TMP_DEB"
+          rm -f "$TMP_DEB"
+          test -x /opt/LocalMCP/local-mcp
+          test -f /etc/apparmor.d/local-mcp
+          xvfb-run -a node scripts/verify-release-e2e.mjs \
+            --platform linux \
+            --app-dir /opt/LocalMCP/resources/app \
+            --exe /opt/LocalMCP/local-mcp
+          sudo apt-get remove -y local-mcp
+
+          echo "[ubuntu-e2e] Verifying AppImage extraction & module graph..."
+          APPIMAGE_TMP="$(mktemp -d)"
+          (cd "$APPIMAGE_TMP" && "$(realpath "$GITHUB_WORKSPACE/$APPIMAGE_PATH")" --appimage-extract >/dev/null)
+          xvfb-run -a node scripts/verify-release-e2e.mjs \
+            --platform linux \
+            --app-dir "$APPIMAGE_TMP/squashfs-root/resources/app" \
+            --exe "$APPIMAGE_TMP/squashfs-root/local-mcp"
+          rm -rf "$APPIMAGE_TMP"
 
           mkdir -p release-out
           cp "$DEB_PATH" "$APPIMAGE_PATH" release-out/

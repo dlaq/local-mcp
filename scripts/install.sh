@@ -151,6 +151,7 @@ Comment=Guarded stateless MCP server and desktop client
 Exec="${target_appimage}" %U
 Terminal=false
 Categories=Development;Utility;
+MimeType=x-scheme-handler/localmcp;
 StartupWMClass=local-mcp
 EOF
 

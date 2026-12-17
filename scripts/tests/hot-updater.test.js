@@ -39,6 +39,37 @@ test("runtime manager selects the Linux release artifact for the active install 
   assert.equal(manager.pickPlatformDownloadUrl({}, "release", { platform: "linux", env: {} }), "release");
 });
 
+test("Linux updater exports, staging scripts, and release builder contracts stay intact", async () => {
+  assert.equal(typeof hotUpdater.resolveLinuxAppImagePath, "function");
+  assert.equal(typeof hotUpdater.buildLinuxAppImageUpdateScript, "function");
+  assert.equal(typeof hotUpdater.buildLinuxDebUpdateScript, "function");
+  assert.equal(typeof hotUpdater.launchLinuxSilentInstaller, "function");
+  assert.equal(typeof hotUpdater.buildLinuxUninstallScript, "function");
+  assert.equal(typeof hotUpdater.launchLinuxUninstallScript, "function");
+
+  assert.equal(hotUpdater.resolveLinuxAppImagePath({ APPIMAGE: " /opt/LocalMCP.AppImage " }), "/opt/LocalMCP.AppImage");
+  assert.equal(hotUpdater.resolveLinuxAppImagePath({}), "");
+
+  const debScript = hotUpdater.buildLinuxDebUpdateScript();
+  assert.match(debScript, /STAGED_DEB="\/tmp\/localmcp-update-\$\$\.deb"/);
+  assert.match(debScript, /chmod 0644 "\$STAGED_DEB"/);
+  assert.match(debScript, /pkexec apt-get install -y "\$INSTALL_SRC"/);
+
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /\blaunchLinuxSilentInstaller\b/);
+  assert.match(mainSrc, /\blaunchLinuxUninstallScript\b/);
+  assert.match(mainSrc, /\bresolveLinuxAppImagePath\b/);
+  assert.match(mainSrc, /process\.platform === "linux" && \(prepared\.ext === "\.deb" \|\| prepared\.ext === "\.appimage"\)/);
+
+  const linuxBuilderSrc = await readFile(path.join(root, "desktop", "build", "build-release-linux.cjs"), "utf8");
+  assert.match(linuxBuilderSrc, /buildBundledPackageManifest/);
+  assert.match(linuxBuilderSrc, /copyPackagedMetaFiles/);
+  assert.match(linuxBuilderSrc, /ensureReleaseTsfunnelBinary/);
+  assert.match(linuxBuilderSrc, /localmcp-tsfunnel/);
+  assert.match(linuxBuilderSrc, /npm run ui:web/);
+  assert.match(linuxBuilderSrc, /x-scheme-handler\/localmcp/);
+});
+
 test("hot-updater safely cleans legacy hot-update junctions without harming targets, respects idle/stale-task window, and reloadBackendInPlace preserves tunnel", async t => {
   const dataDir = await temporary(t);
   const bundledAppDir = await temporary(t);

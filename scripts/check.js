@@ -392,6 +392,9 @@ for (const platform of ["win32", "darwin", "linux"]) {
     { name: "buildMacMoveFromDmgScript", content: hotUpdater.buildMacMoveFromDmgScript(), strictSh: true },
     { name: "buildMacAppRelaunchScript", content: hotUpdater.buildMacAppRelaunchScript(), strictSh: true },
     { name: "buildMacUninstallScript", content: hotUpdater.buildMacUninstallScript(), strictSh: true },
+    { name: "buildLinuxAppImageUpdateScript", content: hotUpdater.buildLinuxAppImageUpdateScript(), strictSh: true },
+    { name: "buildLinuxDebUpdateScript", content: hotUpdater.buildLinuxDebUpdateScript(), strictSh: true },
+    { name: "buildLinuxUninstallScript", content: hotUpdater.buildLinuxUninstallScript(), strictSh: true },
     { name: "scripts/install.sh", content: readFileSync(path.resolve("scripts/install.sh"), "utf8"), strictSh: false },
   ];
 

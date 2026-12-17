@@ -3,13 +3,22 @@
 const { execFileSync, execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { ensureCloudflaredBinary, ensureCuaDriverBinaries } = require("./release-bins.cjs");
+const {
+  buildBundledPackageManifest,
+  copyPackagedMetaFiles,
+  ensureCloudflaredBinary,
+  ensureCuaDriverBinaries,
+  ensureReleaseTsfunnelBinary,
+} = require("./release-bins.cjs");
 
 const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
+const PKG_VERSION =
+  String(process.env.LOCALMCP_BUILD_VERSION || "").trim() ||
+  JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version ||
+  "0.0.2";
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
@@ -113,8 +122,9 @@ async function main() {
   const debArch = targetArch === "arm64" ? "arm64" : "amd64";
   const appImageArch = targetArch === "arm64" ? "arm64" : "x64";
 
-  console.log("[linux-release] Building renderer UI...");
+  console.log("[linux-release] Building renderer UI and Web UI bundle...");
   execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
+  execSync("npm run ui:web", { cwd: ROOT_DIR, stdio: "inherit", windowsHide: true });
 
   fs.mkdirSync(RELEASE_DIR, { recursive: true });
   const stageDir = path.join(RELEASE_DIR, "_linux-stage");
@@ -136,35 +146,26 @@ async function main() {
 
   try {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
-    const prodPkg = {
-      name: "local-mcp",
-      productName: ASCII_NAME,
-      version: PKG_VERSION,
-      license: rootPkg.license || "Apache-2.0",
-      description: rootPkg.description || "LocalMCP Desktop Client",
-      homepage: rootPkg.homepage || "",
-      author: rootPkg.author || "Tong Li",
-      type: "module",
-      main: "desktop/main.cjs",
-      dependencies: { ...rootPkg.dependencies },
-    };
-    delete prodPkg.dependencies.cloudflared;
+    const { prodPkg } = buildBundledPackageManifest({ rootDir: ROOT_DIR, productName: ASCII_NAME });
+    prodPkg.description = rootPkg.description || "LocalMCP Desktop Client";
+    prodPkg.homepage = rootPkg.homepage || "";
+    prodPkg.author = rootPkg.author || "Tong Li";
     fs.writeFileSync(path.join(stageDir, "package.json"), JSON.stringify(prodPkg, null, 2), "utf8");
-    for (const legalFile of ["LICENSE", "NOTICE"]) {
-      const legalSrc = path.join(ROOT_DIR, legalFile);
-      if (fs.existsSync(legalSrc)) {
-        fs.copyFileSync(legalSrc, path.join(stageDir, legalFile));
-      }
-    }
+    copyPackagedMetaFiles(ROOT_DIR, stageDir);
 
     for (const rel of [
       "desktop/main.cjs",
+      "desktop/device-icon.cjs",
+      "desktop/mac-menu.cjs",
       "desktop/hot-updater.cjs",
       "desktop/migration.cjs",
+      "desktop/perf-profile.cjs",
       "desktop/preload.cjs",
+      "desktop/protocol-handler.cjs",
       "desktop/runtime-manager.cjs",
       "desktop/tunnel-subdomain.cjs",
       "desktop/frp-helper.cjs",
+      "desktop/tsfunnel-helper.cjs",
       "desktop/icon-gen.cjs",
     ]) {
       copyFileChecked(path.join(ROOT_DIR, rel), path.join(stageDir, rel));
@@ -194,6 +195,10 @@ async function main() {
     copyFileChecked(cfSrc, path.join(binDir, "cloudflared"));
     fs.chmodSync(path.join(binDir, "cloudflared"), 0o755);
 
+    const tsfSrc = await ensureReleaseTsfunnelBinary({ rootDir: ROOT_DIR, platform: "linux", arch: targetArch });
+    copyFileChecked(tsfSrc, path.join(binDir, "localmcp-tsfunnel"));
+    fs.chmodSync(path.join(binDir, "localmcp-tsfunnel"), 0o755);
+
     const cuaBins = await ensureCuaDriverBinaries({ rootDir: ROOT_DIR, platform: "linux", arch: targetArch });
     for (const item of cuaBins) {
       copyFileChecked(item.full, path.join(binDir, item.name));
@@ -222,7 +227,7 @@ async function main() {
       },
       electronLanguages: ["en", "zh_CN", "zh_TW", "ja"],
       extraResources: [
-        { from: binDir, to: "bin", filter: ["cloudflared", "cua-driver"] },
+        { from: binDir, to: "bin", filter: ["cloudflared", "cua-driver", "localmcp-tsfunnel"] },
         { from: apparmorDir, to: "apparmor", filter: ["local-mcp"] },
       ],
       linux: {
@@ -239,6 +244,7 @@ async function main() {
             "Comment[zh_CN]": "本地智控 · 一键连接云端 AI 的开源桌面端",
             StartupWMClass: "local-mcp",
             Categories: "Development;Utility;",
+            MimeType: "x-scheme-handler/localmcp;",
           },
         },
         target: [

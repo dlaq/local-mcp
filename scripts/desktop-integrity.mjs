@@ -465,8 +465,10 @@ export function verifyDesktopModuleGraph(
   if (checkReleaseBuilders) {
     const winReleasePath = path.join(root, "desktop", "build", "build-release.cjs");
     const macReleasePath = path.join(root, "desktop", "build", "build-release-mac.cjs");
+    const linuxReleasePath = path.join(root, "desktop", "build", "build-release-linux.cjs");
     const winReleaseSrc = fs.existsSync(winReleasePath) ? fs.readFileSync(winReleasePath, "utf8") : "";
     const macReleaseSrc = fs.existsSync(macReleasePath) ? fs.readFileSync(macReleasePath, "utf8") : "";
+    const linuxReleaseSrc = fs.existsSync(linuxReleasePath) ? fs.readFileSync(linuxReleasePath, "utf8") : "";
 
     const topRelFiles = desktopTopCjs.map((f) => path.relative(root, f).replace(/\\/g, "/"));
     for (const rel of topRelFiles) {
@@ -477,6 +479,11 @@ export function verifyDesktopModuleGraph(
       }
       if (!macReleaseSrc.includes(`"${rel}"`)) {
         const msg = `Release Gate failed: ${rel} is missing from desktop/build/build-release-mac.cjs`;
+        releaseGaps.push(msg);
+        errors.push(msg);
+      }
+      if (!linuxReleaseSrc.includes(`"${rel}"`)) {
+        const msg = `Release Gate failed: ${rel} is missing from desktop/build/build-release-linux.cjs`;
         releaseGaps.push(msg);
         errors.push(msg);
       }

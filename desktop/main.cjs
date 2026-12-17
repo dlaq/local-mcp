@@ -1819,6 +1819,8 @@ let launchMacAppRelaunch;
 let launchMacDmgMoveToApplications;
 let launchMacSilentInstaller;
 let launchMacUninstallScript;
+let launchLinuxSilentInstaller;
+let launchLinuxUninstallScript;
 let launchWindowsFastUpdater;
 let launchWindowsPortableUpdater;
 let launchWindowsSilentInstaller;
@@ -1828,6 +1830,7 @@ let recordBootAttempt;
 let evaluateBootCrashCircuit;
 let recordUpdateApplyFailure;
 let recordUpdateApplySuccess;
+let resolveLinuxAppImagePath;
 let resolveMacAppBundlePath;
 let resolveMacDmgVolumePath;
 let writePostUpdateMarker;
@@ -1881,6 +1884,8 @@ if (IS_ELECTRON_MAIN) {
       launchMacDmgMoveToApplications,
       launchMacSilentInstaller,
       launchMacUninstallScript,
+      launchLinuxSilentInstaller,
+      launchLinuxUninstallScript,
       launchWindowsFastUpdater,
       launchWindowsPortableUpdater,
       launchWindowsSilentInstaller,
@@ -1890,6 +1895,7 @@ if (IS_ELECTRON_MAIN) {
       evaluateBootCrashCircuit,
       recordUpdateApplyFailure,
       recordUpdateApplySuccess,
+      resolveLinuxAppImagePath,
       resolveMacAppBundlePath,
       resolveMacDmgVolumePath,
       writePostUpdateMarker,
@@ -4174,6 +4180,34 @@ async function doOpenDir(){
             stagedAppDir,
           };
         }
+      }
+
+      if (process.platform === "linux" && (prepared.ext === ".deb" || prepared.ext === ".appimage")) {
+        const appImagePath = resolveLinuxAppImagePath();
+        if (prepared.ext === ".appimage" && !appImagePath) {
+          await shell.openPath(prepared.installerPath);
+          return { ok: true, launchedInstaller: false, installerPath: prepared.installerPath };
+        }
+        prepareMarkers();
+        if (forceSilent) notifyUpdateStart();
+        markUpdaterLaunched();
+        const linuxRes = launchLinuxSilentInstaller({
+          installerPath: prepared.installerPath,
+          currentPid: process.pid,
+          appImagePath,
+          relaunchArgs,
+        });
+        setTimeout(() => {
+          this.quitting = true;
+          app.quit();
+        }, quitDelayMs);
+        return {
+          ok: true,
+          launchedInstaller: true,
+          silent: Boolean(forceSilent),
+          mode: linuxRes.mode,
+          installerPath: prepared.installerPath,
+        };
       }
 
       await shell.openPath(prepared.installerPath);

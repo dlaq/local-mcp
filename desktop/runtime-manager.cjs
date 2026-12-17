@@ -1696,7 +1696,14 @@ class RuntimeManager extends EventEmitter {
       let explicitUrgency = "";
 
       if (data?.version) {
-        const platformKey = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "win" : "";
+        const platformKey =
+          process.platform === "darwin"
+            ? "mac"
+            : process.platform === "win32"
+              ? "win"
+              : process.platform === "linux"
+                ? "linux"
+                : "";
         const perPlatformVer =
           platformKey && data?.platformVersions && typeof data.platformVersions === "object"
             ? String(data.platformVersions[platformKey] || "").trim()
@@ -1764,6 +1771,7 @@ class RuntimeManager extends EventEmitter {
         let sumsMain = "";
         let sumsWin = "";
         let sumsMac = "";
+        let sumsLinux = "";
         if (Array.isArray(data.assets)) {
           for (const a of data.assets) {
             const name = String(a?.name || "");
@@ -1785,13 +1793,17 @@ class RuntimeManager extends EventEmitter {
             else if (name === "SHA256SUMS.txt" || name === "SHA256SUMS-preview.txt") sumsMain = dl;
             else if (name === "SHA256SUMS-win.txt") sumsWin = dl;
             else if (name === "SHA256SUMS-mac.txt") sumsMac = dl;
+            else if (name === "SHA256SUMS-linux.txt") sumsLinux = dl;
           }
         }
         downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
         var appDeltaZip = String(assetDownloads.appDeltaZip || "").trim();
         var appManifestUrl = String(assetDownloads.appManifestUrl || "").trim();
         expectedBytes = Number(assetSizes[downloadUrl] || 0);
-        checksumsUrl = sumsMain || (process.platform === "darwin" ? sumsMac : sumsWin) || "";
+        checksumsUrl =
+          sumsMain ||
+          (process.platform === "darwin" ? sumsMac : process.platform === "linux" ? sumsLinux : sumsWin) ||
+          "";
       }
 
       if (!latestVersion) {
@@ -2262,7 +2274,8 @@ class RuntimeManager extends EventEmitter {
     const manifestUrl = String(cand?.appManifestUrl || "").trim();
     const deltaUrl = String(cand?.appDeltaZip || "").trim();
     const trustedRe = this.getTrustedReleaseHostRegex();
-    if (manifestUrl && deltaUrl && trustedRe.test(manifestUrl) && trustedRe.test(deltaUrl)) {
+    const supportsHotDelta = process.platform !== "linux" || Boolean(this.allowLoopbackPatchForTests);
+    if (supportsHotDelta && manifestUrl && deltaUrl && trustedRe.test(manifestUrl) && trustedRe.test(deltaUrl)) {
       try {
         let manifest = null;
         if (this.probeAppManifestFn) {
@@ -2823,6 +2836,10 @@ class RuntimeManager extends EventEmitter {
     } else if (process.platform === "win32") {
       if (this.mode === "portable" && ext !== ".zip") {
         throw new Error("便携版仅支持 portable ZIP 更新包，已拒绝下载安装版");
+      }
+    } else if (process.platform === "linux") {
+      if (!useHotDelta && ext !== ".deb" && ext !== ".appimage") {
+        throw new Error("Linux 更新包格式不匹配，已拒绝下载");
       }
     }
 
